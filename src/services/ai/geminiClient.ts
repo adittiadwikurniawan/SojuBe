@@ -2,6 +2,11 @@ import { GoogleGenAI } from '@google/genai';
 
 export const GEMINI_GENERATION_MODEL = 'gemini-3.8-flash' as const;
 export const GEMINI_EMBEDDING_MODEL = 'gemini-embedding-001' as const;
+export const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1' as const;
+export const DEFAULT_OPENROUTER_MODEL = 'google/gemini-2.5-flash' as const;
+export const DEFAULT_OPENROUTER_EMBEDDING_MODEL = 'openai/text-embedding-3-small' as const;
+
+export type AiProvider = 'gemini' | 'openrouter';
 
 export type EmbeddingTaskType = 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY';
 
@@ -59,9 +64,114 @@ export interface CreateGeminiClientOptions {
   sdk?: GeminiSdkLike;
 }
 
-export function isGeminiConfigured(apiKey = process.env.GEMINI_API_KEY): boolean {
+export function isOpenRouterConfigured(apiKey = process.env.OPENROUTER_API_KEY): boolean {
   const trimmed = apiKey?.trim();
-  return Boolean(trimmed && trimmed !== 'CHANGE_ME_GEMINI_API_KEY');
+  return Boolean(trimmed && trimmed !== 'CHANGE_ME_OPENROUTER_API_KEY');
+}
+
+export function resolveAiProvider(): AiProvider {
+  const explicit = process.env.AI_PROVIDER?.trim().toLowerCase();
+  if (explicit === 'openrouter') {
+    return 'openrouter';
+  }
+  if (explicit === 'gemini') {
+    return 'gemini';
+  }
+  return isOpenRouterConfigured() ? 'openrouter' : 'gemini';
+}
+
+export function isGeminiConfigured(apiKey?: string): boolean {
+  if (apiKey !== undefined) {
+    const trimmed = apiKey.trim();
+    return Boolean(trimmed && trimmed !== 'CHANGE_ME_GEMINI_API_KEY');
+  }
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  const hasGemini = Boolean(geminiKey && geminiKey !== 'CHANGE_ME_GEMINI_API_KEY');
+  return hasGemini || isOpenRouterConfigured();
+}
+
+function getOpenRouterApiKey(): string {
+  const apiKey = (process.env.OPENROUTER_API_KEY ?? '').trim();
+  if (!isOpenRouterConfigured(apiKey)) {
+    throw new Error('OPENROUTER_API_KEY belum dikonfigurasi pada environment backend.');
+  }
+  return apiKey;
+}
+
+function getOpenRouterHeaders(apiKey: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${apiKey}`,
+    'Content-Type': 'application/json',
+    'HTTP-Referer': process.env.WEB_APP_URL?.trim() || 'http://localhost:3000',
+    'X-Title': 'SOJU FnB AI',
+  };
+}
+
+async function openRouterEmbedText(text: string): Promise<number[]> {
+  const apiKey = getOpenRouterApiKey();
+  const model =
+    process.env.OPENROUTER_EMBEDDING_MODEL?.trim() || DEFAULT_OPENROUTER_EMBEDDING_MODEL;
+
+  const response = await fetch(`${OPENROUTER_BASE_URL}/embeddings`, {
+    method: 'POST',
+    headers: getOpenRouterHeaders(apiKey),
+    body: JSON.stringify({
+      model,
+      input: text,
+    }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`OpenRouter embedding gagal (HTTP ${response.status}): ${errText.slice(0, 200)}`);
+  }
+
+  const json = (await response.json()) as {
+    data?: Array<{ embedding?: number[] }>;
+  };
+  const values = json.data?.[0]?.embedding;
+  if (!Array.isArray(values) || values.length === 0) {
+    throw new Error('OpenRouter embedding response tidak mengembalikan vektor yang valid.');
+  }
+  return values;
+}
+
+async function openRouterGenerateAnswer(params: GenerateGroundedAnswerParams): Promise<string> {
+  const apiKey = getOpenRouterApiKey();
+  const model = process.env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL;
+
+  const messages: Array<{ role: 'system' | 'user'; content: string }> = [];
+  if (params.systemInstruction?.trim()) {
+    messages.push({ role: 'system', content: params.systemInstruction.trim() });
+  }
+  messages.push({ role: 'user', content: params.prompt.trim() });
+
+  const body: Record<string, unknown> = {
+    model,
+    messages,
+  };
+  if (params.temperature !== undefined) {
+    body.temperature = params.temperature;
+  }
+  if (params.maxOutputTokens !== undefined) {
+    body.max_tokens = params.maxOutputTokens;
+  }
+
+  const response = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: getOpenRouterHeaders(apiKey),
+    body: JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`OpenRouter chat gagal (HTTP ${response.status}): ${errText.slice(0, 200)}`);
+  }
+
+  const json = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string | null } }>;
+  };
+  return (json.choices?.[0]?.message?.content ?? '').trim();
 }
 
 function resolveSdk(options?: CreateGeminiClientOptions): GeminiSdkLike {
@@ -80,6 +190,9 @@ function resolveSdk(options?: CreateGeminiClientOptions): GeminiSdkLike {
 export function createGeminiClient(options?: CreateGeminiClientOptions): GeminiClient {
   let cachedSdk: GeminiSdkLike | null = options?.sdk ?? null;
 
+  const shouldUseOpenRouter = (): boolean =>
+    !options?.sdk && !options?.apiKey && resolveAiProvider() === 'openrouter';
+
   const getSdk = (): GeminiSdkLike => {
     if (!cachedSdk) {
       cachedSdk = resolveSdk(options);
@@ -96,6 +209,10 @@ export function createGeminiClient(options?: CreateGeminiClientOptions): GeminiC
       const normalized = text.trim();
       if (!normalized) {
         throw new Error('Teks untuk embedding tidak boleh kosong.');
+      }
+
+      if (shouldUseOpenRouter()) {
+        return openRouterEmbedText(normalized);
       }
 
       const config: { taskType: EmbeddingTaskType; title?: string } = {
@@ -123,6 +240,10 @@ export function createGeminiClient(options?: CreateGeminiClientOptions): GeminiC
       const prompt = params.prompt.trim();
       if (!prompt) {
         throw new Error('Prompt untuk Gemini tidak boleh kosong.');
+      }
+
+      if (shouldUseOpenRouter()) {
+        return openRouterGenerateAnswer(params);
       }
 
       const generationConfig: {

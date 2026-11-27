@@ -49,6 +49,13 @@ enum StatusPesananPelanggan {
   DIBATALKAN
 }
 
+enum StatusPembayaran {
+  PENDING
+  PAID
+  EXPIRED
+  FAILED
+}
+
 enum SegmenKampanyePelanggan {
   SEMUA_BERIZIN
   BELUM_PERNAH_MEMESAN
@@ -237,10 +244,17 @@ model PesananPelanggan {
   emailPenerima   String                 @map("email_penerima") @db.VarChar(150)
   noTelepon       String                 @map("no_telepon") @db.VarChar(30)
   alamat          String                 @db.Text
-  total           Decimal                @db.Decimal(15, 2)
-  status          StatusPesananPelanggan @default(MENUNGGU_KONFIRMASI)
-  dibuatPada      DateTime               @default(now()) @map("dibuat_pada") @db.DateTime(0)
-  diubahPada      DateTime               @updatedAt @map("diubah_pada") @db.DateTime(0)
+  total            Decimal                @db.Decimal(15, 2)
+  status           StatusPesananPelanggan @default(MENUNGGU_KONFIRMASI)
+  paymentStatus    StatusPembayaran       @default(PENDING) @map("payment_status")
+  paymentMethod    String?                @map("payment_method") @db.VarChar(40)
+  midtransOrderId  String?                @unique @map("midtrans_order_id") @db.VarChar(100)
+  snapToken        String?                @map("snap_token") @db.VarChar(255)
+  snapRedirectUrl  String?                @map("snap_redirect_url") @db.Text
+  paymentExpiredAt DateTime?              @map("payment_expired_at") @db.DateTime(0)
+  paidAt           DateTime?              @map("paid_at") @db.DateTime(0)
+  dibuatPada       DateTime               @default(now()) @map("dibuat_pada") @db.DateTime(0)
+  diubahPada       DateTime               @updatedAt @map("diubah_pada") @db.DateTime(0)
 
   pelanggan Pelanggan             @relation(fields: [pelangganId], references: [id], onDelete: Restrict)
   item      ItemPesananPelanggan[]

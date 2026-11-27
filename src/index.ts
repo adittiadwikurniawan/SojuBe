@@ -26,8 +26,24 @@ import usersRoutes from './routes/users';
 import customerOrdersAdminRoutes from './routes/customerOrdersAdmin';
 import customersAdminRoutes from './routes/customersAdmin';
 import customerCampaignsAdminRoutes from './routes/customerCampaignsAdmin';
+import midtransWebhookRoutes from './routes/midtransWebhook';
+import {
+  getMidtransServerKey,
+  isMidtransMockMode,
+  isMidtransProduction,
+} from './services/midtransService';
+import {
+  DEFAULT_OPENROUTER_MODEL,
+  GEMINI_GENERATION_MODEL,
+  isGeminiConfigured,
+  resolveAiProvider,
+} from './services/ai/geminiClient';
 
-dotenv.config();
+if (process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true') {
+  dotenv.config({ override: true });
+} else {
+  dotenv.config();
+}
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -68,6 +84,9 @@ app.use('/api/customer', customerRoutes);
 // Public endpoints (untuk customer page tanpa auth)
 app.use('/api/public/cms', cmsPublicRoutes);
 app.use('/api/public/products', productsPublicRoutes);
+
+// Webhook Midtrans Snap (autentikasi via SHA-512 signature_key)
+app.use('/api/webhooks/midtrans', midtransWebhookRoutes);
 
 // Root info endpoint
 app.get('/', (req, res) => {
@@ -121,6 +140,17 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 if (process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true') {
   app.listen(PORT, () => {
     console.log(`Server running on http://localhost:${PORT}`);
+    console.log(
+      `[Midtrans] env=${isMidtransProduction() ? 'PRODUCTION' : 'SANDBOX'} mockMode=${isMidtransMockMode()} keyLoaded=${Boolean(getMidtransServerKey())}`
+    );
+    const aiProvider = resolveAiProvider();
+    const aiModel =
+      aiProvider === 'openrouter'
+        ? process.env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL
+        : GEMINI_GENERATION_MODEL;
+    console.log(
+      `[AI] provider=${aiProvider.toUpperCase()} model=${aiModel} keyLoaded=${isGeminiConfigured()}`
+    );
   });
 }
 

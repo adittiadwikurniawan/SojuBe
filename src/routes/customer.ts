@@ -15,19 +15,31 @@ import {
   resetCustomerPassword,
   verifyCustomerEmail,
 } from '../services/customerAuthService';
+import { createSnapTransaction, MidtransServiceError } from '../services/midtransService';
 
 const router = Router();
 
 const mapServiceError = (error: unknown) => {
-  if (error instanceof CustomerAuthServiceError) {
+  if (error instanceof CustomerAuthServiceError || error instanceof MidtransServiceError) {
     return errorResponse(error.message, error.status);
   }
   return error;
 };
 
 function varianValid(raw: string | null, value: string) {
-  if (!value) return true;
-  return (raw || '').split(',').map((item) => item.trim().toLowerCase()).includes(value.trim().toLowerCase());
+  if (!value || !value.trim()) return true;
+  const allowed = new Set(
+    (raw || '')
+      .split(',')
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (allowed.size === 0) return false;
+  const selected = value
+    .split(',')
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+  return selected.length > 0 && selected.every((v) => allowed.has(v));
 }
 
 function cartFromJson(value: Prisma.JsonValue | null): Array<{ productId: number; varian: string; jumlah: number; catatan: string }> {
@@ -267,20 +279,62 @@ router.post('/checkout', async (req: CustomerRequest, res: Response, next) => {
     const customer = await prisma.pelanggan.findUnique({ where: { id: req.customer!.id } });
     if (!customer) throw errorResponse('Akun customer tidak ditemukan', 404);
     const items = await validCartItems(cartFromJson(customer.keranjang));
-    if (!items.length) throw errorResponse('Keranjang masih kosong');
+    if (!items.length) throw errorResponse('Keranjang masih kosong', 400);
+
+    const namaPenerima =
+      typeof req.body?.namaPenerima === 'string' && req.body.namaPenerima.trim()
+        ? req.body.namaPenerima.trim()
+        : customer.nama;
+    const noTelepon =
+      typeof req.body?.noTelepon === 'string' && req.body.noTelepon.trim()
+        ? req.body.noTelepon.trim()
+        : customer.noTelepon;
+    const alamat =
+      typeof req.body?.alamat === 'string' && req.body.alamat.trim()
+        ? req.body.alamat.trim()
+        : customer.alamat;
+
+    if (namaPenerima.length < 3) throw errorResponse('Nama penerima minimal 3 karakter', 400);
+    if (noTelepon.replace(/[^0-9]/g, '').length < 10) {
+      throw errorResponse('Nomor WhatsApp / telepon minimal 10 digit', 400);
+    }
+    if (alamat.length < 10) throw errorResponse('Alamat pengiriman minimal 10 karakter', 400);
+
     const total = items.reduce((sum, item) => sum.add(item.product.hargaDefault.mul(item.jumlah)), new Prisma.Decimal(0));
     const kode = `PSN-${Date.now()}-${String(randomInt(0, 1_000_000)).padStart(6, '0')}`;
+
+    const snap = await createSnapTransaction({
+      orderId: kode,
+      grossAmount: Number(total),
+      customer: {
+        firstName: namaPenerima,
+        email: customer.email,
+        phone: noTelepon,
+      },
+      items: items.map(({ product, productId, jumlah }) => ({
+        id: String(productId),
+        name: product.namaBarang,
+        price: Number(product.hargaDefault),
+        quantity: jumlah,
+      })),
+    });
+
     const pesanan = await prisma.$transaction(async (tx) => {
       const created = await tx.pesananPelanggan.create({
         data: {
           kode,
           pelangganId: customer.id,
-          namaPenerima: customer.nama,
+          namaPenerima,
           emailPenerima: customer.email,
-          noTelepon: customer.noTelepon,
-          alamat: typeof req.body?.alamat === 'string' && req.body.alamat.trim() ? req.body.alamat.trim() : customer.alamat,
+          noTelepon,
+          alamat,
           total,
           status: 'MENUNGGU_KONFIRMASI',
+          paymentStatus: 'PENDING',
+          midtransOrderId: kode,
+          snapToken: snap.token,
+          snapRedirectUrl: snap.redirectUrl,
+          paymentExpiredAt: snap.expiredAt,
           item: { create: items.map(({ product, productId, varian, jumlah, catatan }) => ({
             produkId: productId,
             namaProduk: product.namaBarang,
@@ -297,7 +351,7 @@ router.post('/checkout', async (req: CustomerRequest, res: Response, next) => {
       await tx.pelanggan.update({ where: { id: customer.id }, data: { keranjang: [] } });
       return created;
     });
-    res.status(201).json(successResponse(pesanan, 'Pesanan berhasil dibuat'));
+    res.status(201).json(successResponse(pesanan, 'Pesanan berhasil dibuat, silakan selesaikan pembayaran via Midtrans'));
   } catch (error) { next(error); }
 });
 

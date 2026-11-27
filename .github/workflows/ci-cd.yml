@@ -6,6 +6,7 @@ on:
       - main
       - BeSojuV3
       - database-backend-v2.0
+      - "feat/**"
   pull_request:
     branches:
       - main
@@ -24,6 +25,8 @@ jobs:
       NODE_ENV: test
       JWT_SECRET: ci-test-jwt-secret-soju-fnb
       DATABASE_URL: mysql://root:ci@localhost:3306/soju_ci
+      MIDTRANS_SERVER_KEY: SB-Mid-server-ci-test-key
+      MIDTRANS_MOCK_MODE: "true"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

@@ -98,6 +98,108 @@ const escapeHtml = (value: string): string => {
     .replace(/'/g, '&#39;');
 };
 
+interface BrandedEmailTemplateParams {
+  recipientEmail: string;
+  heading: string;
+  greetingName: string;
+  bodyHtml: string;
+  ctaLabel: string;
+  actionUrl: string;
+  expiresInMinutes: number;
+}
+
+const renderBrandedEmailHtml = (params: BrandedEmailTemplateParams): string => {
+  const safeName = escapeHtml(params.greetingName);
+  const safeEmail = escapeHtml(params.recipientEmail);
+  const safeHeading = escapeHtml(params.heading);
+  const safeCta = escapeHtml(params.ctaLabel);
+  const safeUrl = escapeHtml(params.actionUrl);
+
+  return `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${safeHeading}</title>
+</head>
+<body style="margin:0;padding:24px 12px;background-color:#F8FAFC;font-family:'Plus Jakarta Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1E293B;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:480px;margin:0 auto;">
+    <tr>
+      <td style="background-color:#EBF2FF;border:1.5px solid #93B4FF;border-radius:24px;padding:32px 24px 24px 24px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+          <tr>
+            <td style="padding-bottom:28px;">
+              <span style="font-size:28px;font-weight:800;letter-spacing:-0.03em;color:#1565F5;">Buku Kita</span>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding-bottom:16px;">
+              <h1 style="margin:0;font-size:24px;line-height:1.25;font-weight:800;color:#1E293B;">${safeHeading}</h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding-bottom:14px;font-size:15px;line-height:1.6;color:#334155;">
+              Halo, ${safeName}
+            </td>
+          </tr>
+          <tr>
+            <td style="padding-bottom:24px;font-size:15px;line-height:1.6;color:#334155;">
+              ${params.bodyHtml}
+            </td>
+          </tr>
+          <tr>
+            <td style="padding-bottom:20px;">
+              <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#0B57D0;color:#FFFFFF;font-size:14px;font-weight:700;text-decoration:none;padding:13px 28px;border-radius:999px;">
+                ${safeCta}
+              </a>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding-bottom:28px;font-size:12px;line-height:1.55;color:#64748B;word-break:break-all;">
+              Tautan berlaku selama <strong>${params.expiresInMinutes} menit</strong>. Jika tombol tidak berfungsi, salin tautan berikut:<br />
+              <a href="${safeUrl}" style="color:#1565F5;text-decoration:underline;">${safeUrl}</a>
+            </td>
+          </tr>
+          <tr>
+            <td style="background-color:#FFFFFF;border-radius:16px;padding:20px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td style="font-size:12.5px;line-height:1.65;color:#475569;padding-bottom:14px;">
+                    Email ini dikirim ke <a href="mailto:${safeEmail}" style="color:#1565F5;text-decoration:underline;">${safeEmail}</a>. Jika Anda tidak ingin menerima email seperti ini lagi, Anda dapat berhenti berlangganan atau mengatur preferensi email.
+                  </td>
+                </tr>
+                <tr>
+                  <td style="font-size:12.5px;line-height:1.6;color:#475569;padding-bottom:18px;border-bottom:1px solid #E2E8F0;">
+                    Fakultas Vokasi Universitas Brawijaya, Jl. Veteran, Malang, Jawa Timur 65145
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding-top:16px;">
+                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                      <tr>
+                        <td style="font-size:18px;font-weight:800;letter-spacing:-0.02em;color:#1565F5;">
+                          Buku Kita
+                        </td>
+                        <td align="right" style="font-size:12px;font-weight:700;color:#64748B;">
+                          <span style="display:inline-block;padding:4px 8px;border-radius:6px;background-color:#F1F5F9;color:#475569;margin-left:6px;">X</span>
+                          <span style="display:inline-block;padding:4px 8px;border-radius:6px;background-color:#F1F5F9;color:#475569;margin-left:6px;">f</span>
+                          <span style="display:inline-block;padding:4px 8px;border-radius:6px;background-color:#F1F5F9;color:#475569;margin-left:6px;">in</span>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+};
+
 const dispatchEmail = async (payload: InternalEmailPayload): Promise<EmailSendResult> => {
   const smtpConfig = getSmtpConfig();
 
@@ -200,16 +302,15 @@ export const sendPasswordResetEmail = async (
       ? 'Reset Password Akun Admin SOJU FnB'
       : 'Reset Password Akun Pelanggan SOJU FnB';
 
-  const safeName = escapeHtml(greetingName);
-  const safeUrl = escapeHtml(actionUrl);
-
-  const html = [
-    `<p>Halo ${safeName},</p>`,
-    '<p>Kami menerima permintaan untuk mengatur ulang kata sandi akun SOJU FnB Anda.</p>',
-    `<p>Silakan klik tautan berikut untuk membuat kata sandi baru (berlaku selama ${expiresInMinutes} menit):</p>`,
-    `<p><a href="${safeUrl}">${safeUrl}</a></p>`,
-    '<p>Jika Anda tidak merasa mengajukan permintaan ini, abaikan email ini.</p>',
-  ].join('\n');
+  const html = renderBrandedEmailHtml({
+    recipientEmail: params.to,
+    heading: 'Lupa Password!',
+    greetingName,
+    bodyHtml: 'Klik tombol biru di bawah untuk membuat password baru.',
+    ctaLabel: 'Create new password',
+    actionUrl,
+    expiresInMinutes,
+  });
 
   const text = [
     `Halo ${greetingName},`,
@@ -240,16 +341,16 @@ export const sendVerificationEmail = async (
   const greetingName = params.nama?.trim() || 'Pelanggan';
   const subject = 'Verifikasi Email Akun SOJU FnB';
 
-  const safeName = escapeHtml(greetingName);
-  const safeUrl = escapeHtml(actionUrl);
-
-  const html = [
-    `<p>Halo ${safeName},</p>`,
-    '<p>Terima kasih telah mendaftar di SOJU FnB.</p>',
-    `<p>Silakan verifikasi alamat email Anda melalui tautan berikut (berlaku selama ${expiresInMinutes} menit):</p>`,
-    `<p><a href="${safeUrl}">${safeUrl}</a></p>`,
-    '<p>Jika Anda tidak mendaftar di SOJU FnB, silakan abaikan email ini.</p>',
-  ].join('\n');
+  const html = renderBrandedEmailHtml({
+    recipientEmail: params.to,
+    heading: 'Verifikasi Email!',
+    greetingName,
+    bodyHtml:
+      'Terima kasih telah mendaftar di SOJU FnB. Klik tombol biru di bawah untuk memverifikasi alamat email Anda.',
+    ctaLabel: 'Verifikasi Email',
+    actionUrl,
+    expiresInMinutes,
+  });
 
   const text = [
     `Halo ${greetingName},`,
@@ -283,16 +384,17 @@ export const sendAdminInviteEmail = async (
     : '';
   const subject = 'Undangan Akun Admin SOJU FnB';
 
-  const safeName = escapeHtml(params.nama.trim());
   const safeInviter = escapeHtml(inviterInfo);
-  const safeUrl = escapeHtml(actionUrl);
 
-  const html = [
-    `<p>Halo ${safeName},</p>`,
-    `<p>Anda telah diundang${safeInviter} sebagai <strong>${roleLabel}</strong> di dashboard SOJU FnB.</p>`,
-    `<p>Silakan atur kata sandi akun Anda melalui tautan berikut (berlaku selama ${expiresInMinutes} menit):</p>`,
-    `<p><a href="${safeUrl}">${safeUrl}</a></p>`,
-  ].join('\n');
+  const html = renderBrandedEmailHtml({
+    recipientEmail: params.to,
+    heading: 'Undangan Akun Admin!',
+    greetingName: params.nama.trim(),
+    bodyHtml: `Anda telah diundang${safeInviter} sebagai <strong>${roleLabel}</strong> di dashboard SOJU FnB. Klik tombol biru di bawah untuk mengatur password akun Anda.`,
+    ctaLabel: 'Create new password',
+    actionUrl,
+    expiresInMinutes,
+  });
 
   const text = [
     `Halo ${params.nama.trim()},`,

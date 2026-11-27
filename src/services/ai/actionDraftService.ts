@@ -3,7 +3,7 @@ import defaultPrisma from '../../utils/database';
 import { KODE_JENIS_BAWAAN } from '../../utils/jenisBawaan';
 import { sanitizePii } from './ingestionService';
 
-export const ACTION_DRAFT_TYPES = ['CREATE_TRANSACTION', 'CREATE_ORDER'] as const;
+export const ACTION_DRAFT_TYPES = ['CREATE_TRANSACTION', 'CREATE_ORDER', 'CREATE_PRODUCT'] as const;
 export type ActionDraftType = (typeof ACTION_DRAFT_TYPES)[number];
 
 export const ACTION_DRAFT_INTENTS = [
@@ -11,10 +11,11 @@ export const ACTION_DRAFT_INTENTS = [
   'PEMBELIAN',
   'TRANSAKSI',
   'PESANAN',
+  'PRODUK',
 ] as const;
 export type ActionDraftIntentKind = (typeof ACTION_DRAFT_INTENTS)[number];
 
-export type ActionDraftSheet = 'Transaksi' | 'Order';
+export type ActionDraftSheet = 'Transaksi' | 'Order' | 'Produk';
 export type DraftPaymentMethod = 'QRIS' | 'TUNAI' | 'TRANSFER';
 
 export type ActionDraftErrorCode =
@@ -97,6 +98,17 @@ export interface NormalizedOrderPayload extends NormalizedTransactionPayload {
   total: number;
 }
 
+export interface NormalizedProductPayload {
+  kode: string;
+  nama_barang: string;
+  namaBarang: string;
+  varian: string | null;
+  satuan: string;
+  harga_default: number;
+  hargaDefault: number;
+  deskripsi: string | null;
+}
+
 /**
  * Structured Action Draft aligned with both:
  * - Web `DraftCardData` (title, sheet, summaryRows/rows, total, sourceBadge)
@@ -110,7 +122,7 @@ export interface ActionDraft {
   type: ActionDraftType;
   intent: ActionDraftIntentKind;
   requiresConfirmation: true;
-  endpoint: '/api/v1/transactions';
+  endpoint: '/api/v1/transactions' | '/api/v1/products';
   method: 'POST';
   // Web DraftCard fields
   title: string;
@@ -130,7 +142,7 @@ export interface ActionDraft {
   correctLabel: string;
   note: string;
   // Normalized API payload for manual confirmation
-  payload: NormalizedTransactionPayload | NormalizedOrderPayload;
+  payload: NormalizedTransactionPayload | NormalizedOrderPayload | NormalizedProductPayload;
   isReadyToConfirm: boolean;
   missingFields: string[];
 }
@@ -313,13 +325,24 @@ export function detectWriteIntent(prompt: string): DetectedWriteIntent | null {
     return null;
   }
 
-  // 1. Explicit slash commands: /add jual, /add beli, /add restock, /add order, /add pesanan, /add transaksi, /add ...
-  const slashMatch = /^\/add(?:\s+(jual|penjualan|beli|pembelian|restock|pengeluaran|order|pesanan|transaksi))?\b\s*(.*)$/i.exec(
+  // 1. Explicit slash commands: /add produk|barang|menu, /add jual, /add beli, /add restock, /add order, /add pesanan, /add transaksi, /add ...
+  const slashMatch = /^\/add(?:\s+(produk|barang|menu|jual|penjualan|beli|pembelian|restock|pengeluaran|order|pesanan|transaksi))?\b\s*(.*)$/i.exec(
     trimmed
   );
   if (slashMatch) {
     const subcommand = (slashMatch[1] ?? '').toLowerCase();
     const rest = (slashMatch[2] ?? '').trim();
+
+    if (subcommand === 'produk' || subcommand === 'barang' || subcommand === 'menu') {
+      return {
+        type: 'CREATE_PRODUCT',
+        intent: 'PRODUK',
+        arah: 'PEMASUKAN',
+        sheet: 'Produk',
+        matchedTrigger: `/add ${subcommand}`,
+        cleanedText: rest,
+      };
+    }
 
     if (subcommand === 'jual' || subcommand === 'penjualan') {
       return {
@@ -367,6 +390,23 @@ export function detectWriteIntent(prompt: string): DetectedWriteIntent | null {
       sheet: 'Transaksi',
       matchedTrigger: subcommand ? `/add ${subcommand}` : '/add',
       cleanedText: rest,
+    };
+  }
+
+  // 1b. Natural-language product / item catalog creation intents
+  const productRegex =
+    /^(?:tolong\s+|bantu\s+|mohon\s+|coba\s+)?(?:buat(?:kan)?|tambah(?:kan)?|catat(?:kan)?|input(?:kan)?|bikin|daftarkan)\s+(?:draft\s+|draf\s+)?(produk|barang|menu)(?:\s+baru)?\b[\s:,-]*(.*)$/i;
+  const productMatch = productRegex.exec(trimmed);
+  if (productMatch) {
+    return {
+      type: 'CREATE_PRODUCT',
+      intent: 'PRODUK',
+      arah: 'PEMASUKAN',
+      sheet: 'Produk',
+      matchedTrigger: productMatch[0]
+        .slice(0, productMatch[0].length - (productMatch[2]?.length ?? 0))
+        .trim(),
+      cleanedText: (productMatch[2] ?? '').trim(),
     };
   }
 
@@ -1022,10 +1062,139 @@ export function createActionDraftService(deps: ActionDraftServiceDependencies = 
     }
 
     const now = params.now ?? new Date();
-    const { jenisList, produkList } = await loadReadOnlyCatalog();
 
     // Redact accidental customer email/phone PII before parsing amounts/items or building output fields
     const sanitizedText = sanitizePii(detected.cleanedText).sanitizedText;
+
+    if (detected.type === 'CREATE_PRODUCT') {
+      const dateLabel = formatIndonesianDateLabel(now);
+      const hargaMatch =
+        /\b(?:harga(?:\s+default|\s+jual)?)\s*[:=]?\s*(?:rp\.?\s*)?(\d+(?:[.,]\d+)*(?:\s*(?:jt|juta|rb|ribu|k))?)/i.exec(
+          sanitizedText
+        ) ??
+        /(?:@|rp\.?\s*)(\d+(?:[.,]\d+)*(?:\s*(?:jt|juta|rb|ribu|k))?)/i.exec(sanitizedText);
+
+      const explicitAmount = hargaMatch
+        ? extractExplicitAmount(hargaMatch[1]) ?? extractExplicitAmount(sanitizedText)
+        : extractExplicitAmount(sanitizedText);
+      const hargaDefault = explicitAmount && explicitAmount > 0 ? Math.round(explicitAmount) : 0;
+
+      const satuanMatch =
+        /\bsatuan\s*[:=]?\s*([a-zA-Z]{2,20})\b/i.exec(sanitizedText) ??
+        new RegExp(`(?:/|\\bper\\s+)(${KNOWN_UNITS_PATTERN})\\b`, 'i').exec(sanitizedText);
+      const satuan = satuanMatch?.[1]?.trim().toLowerCase() || 'pcs';
+
+      const varianMatch =
+        /\bvarian\s*[:=]?\s*([^.;\n]+?)(?=\s+(?:harga|satuan|deskripsi|keterangan|ket|kode)\b|$)/i.exec(
+          sanitizedText
+        );
+      const varian = varianMatch?.[1]?.trim().replace(/,\s*$/, '') || null;
+
+      const deskripsiMatch =
+        /\b(?:deskripsi|keterangan|ket)\s*[:=]?\s*([^;\n]+?)(?=\s+(?:harga|satuan|varian|kode)\b|$)/i.exec(
+          sanitizedText
+        );
+      const deskripsi = deskripsiMatch?.[1]?.trim() || null;
+
+      const kodeMatch = /\bkode\s*[:=]?\s*([A-Za-z0-9_-]{2,32})\b/i.exec(sanitizedText);
+      const kode = kodeMatch?.[1]?.trim().toUpperCase() || `PRD${now.getTime().toString().slice(-6)}`;
+
+      const rawName = sanitizedText
+        .replace(
+          /\b(?:harga(?:\s+default|\s+jual)?|satuan|varian|deskripsi|keterangan|ket|kode)\b[\s\S]*$/i,
+          ''
+        )
+        .replace(/(?:@|rp\.?\s*)\d[\d.,]*(?:\s*(?:jt|juta|rb|ribu|k))?.*$/i, '')
+        .replace(/\b\d+(?:[.,]\d+)*(?:\s*(?:jt|juta|rb|ribu|k))\b.*$/i, '')
+        .replace(/^[\s:,-]+|[\s:,-]+$/g, '')
+        .trim();
+      const namaBarang = rawName.slice(0, 120);
+
+      const missingFields: string[] = [];
+      if (!namaBarang) {
+        missingFields.push('nama_barang');
+      }
+      if (hargaDefault <= 0) {
+        missingFields.push('harga_default');
+      }
+      const isReadyToConfirm = missingFields.length === 0;
+
+      const formattedTotal = formatRupiah(hargaDefault);
+      const summaryRows: ActionDraftSummaryRow[] = [
+        { label: 'Nama Barang', value: namaBarang || '(Belum diisi)' },
+        { label: 'Kode Produk', value: kode },
+        { label: 'Harga Default', value: formattedTotal },
+        { label: 'Satuan', value: satuan },
+      ];
+      if (varian) {
+        summaryRows.push({ label: 'Varian', value: varian });
+      }
+      if (deskripsi) {
+        summaryRows.push({ label: 'Deskripsi', value: deskripsi });
+      }
+
+      const productPayload: NormalizedProductPayload = {
+        kode,
+        nama_barang: namaBarang,
+        namaBarang,
+        varian,
+        satuan,
+        harga_default: hargaDefault,
+        hargaDefault,
+        deskripsi,
+      };
+
+      const productItem: ActionDraftLineItem = {
+        produkId: null,
+        nama: namaBarang || 'Produk Baru',
+        jumlah: 1,
+        satuan,
+        hargaSatuan: hargaDefault,
+        subtotal: hargaDefault,
+        metode: 'CASH',
+      };
+
+      const draft: ActionDraft = {
+        id: `draft-create_product-${now.getTime()}`,
+        type: 'CREATE_PRODUCT',
+        intent: 'PRODUK',
+        requiresConfirmation: true,
+        endpoint: '/api/v1/products',
+        method: 'POST',
+        title: 'Draft Produk Baru',
+        sheet: 'Produk',
+        summaryRows,
+        total: formattedTotal,
+        totalAmount: hargaDefault,
+        sourceBadge: 'AI',
+        badge: 'Belum disimpan',
+        dateLabel,
+        shiftLabel: 'Katalog Produk',
+        totalLabel: 'HARGA JUAL DEFAULT',
+        breakdownTitle: 'Rincian Produk Baru',
+        items: [productItem],
+        confirmLabel: 'Simpan Produk',
+        correctLabel: 'Koreksi',
+        note: 'Draft produk belum masuk ke katalog. Periksa nama, harga, satuan, dan varian lalu klik konfirmasi untuk menyimpan.',
+        payload: productPayload,
+        isReadyToConfirm,
+        missingFields,
+      };
+
+      const assistantMessage =
+        missingFields.length > 0
+          ? `Saya sudah menyiapkan draft produk baru, namun mohon lengkapi field berikut sebelum menyimpan: ${missingFields.join(', ')}. Contoh: "tambah barang Es Teh Manis harga 5000 satuan cup varian dingin, tawar".`
+          : `Saya sudah menyiapkan draft produk baru "${namaBarang}" dengan harga ${formattedTotal}/${satuan}. Periksa rincian draft di bawah ini — produk belum disimpan ke katalog sampai Anda menekan tombol konfirmasi.`;
+
+      return {
+        routePath: 'ACTION_DRAFT',
+        intent: 'PRODUK',
+        assistantMessage,
+        actions: [draft],
+      };
+    }
+
+    const { jenisList, produkList } = await loadReadOnlyCatalog();
 
     const targetDate = extractDate(sanitizedText, now);
     const tanggalIso = formatIsoDate(targetDate);
