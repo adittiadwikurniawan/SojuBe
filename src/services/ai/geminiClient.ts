@@ -153,9 +153,10 @@ async function openRouterGenerateAnswer(params: GenerateGroundedAnswerParams): P
   if (params.temperature !== undefined) {
     body.temperature = params.temperature;
   }
-  if (params.maxOutputTokens !== undefined) {
-    body.max_tokens = params.maxOutputTokens;
-  }
+  const envMaxTokens = Number(process.env.OPENROUTER_MAX_TOKENS);
+  const defaultMaxTokens =
+    Number.isFinite(envMaxTokens) && envMaxTokens > 0 ? envMaxTokens : 2048;
+  body.max_tokens = params.maxOutputTokens ?? defaultMaxTokens;
 
   const response = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
     method: 'POST',

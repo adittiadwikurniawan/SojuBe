@@ -22,6 +22,7 @@ router.get('/summary', async (req: AuthRequest, res: Response, next) => {
     const { periode = '7d' } = req.query;
     
     const today = new Date();
+    today.setUTCHours(23, 59, 59, 999);
     let startDate = new Date();
     
     if (periode === 'today') {
@@ -72,8 +73,9 @@ router.get('/grafik-kas', async (req: AuthRequest, res: Response, next) => {
     const allTime = periode === 'semua' || periode === 'all';
     const days = periode === 'bulanan' || periode === '30d' ? 30 : 7;
     const today = new Date();
-    today.setUTCHours(0, 0, 0, 0);
+    today.setUTCHours(23, 59, 59, 999);
     const startDate = new Date(today);
+    startDate.setUTCHours(0, 0, 0, 0);
     startDate.setUTCDate(startDate.getUTCDate() - days + 1);
 
     const transactions = await prisma.transaksi.findMany({
