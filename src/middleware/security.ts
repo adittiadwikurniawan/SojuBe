@@ -70,6 +70,24 @@ export const createCorsMiddleware = (options?: CorsCheckOptions) =>
 
 export const corsMiddleware = createCorsMiddleware();
 
+export const createGlobalRateLimiter = (overrides?: Partial<RateLimitOptions>) =>
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 100,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    skip: () => process.env.NODE_ENV === 'test' || process.env.VITEST === 'true',
+    handler: (_req, res) => {
+      res.status(429).json({
+        success: false,
+        message: 'Terlalu banyak permintaan ke server. Silakan coba lagi beberapa saat.',
+      });
+    },
+    ...overrides,
+  });
+
+export const globalRateLimiter = createGlobalRateLimiter();
+
 export const createAuthRateLimiter = (overrides?: Partial<RateLimitOptions>) =>
   rateLimit({
     windowMs: 15 * 60 * 1000,

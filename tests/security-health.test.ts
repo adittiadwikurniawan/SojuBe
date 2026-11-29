@@ -183,4 +183,20 @@ describe('TASK-002: Security Middleware, CORS, Rate Limiting & /api/health', () 
       });
     });
   });
+
+  describe('Production Hardening, Trust Proxy & Route Handling', () => {
+    it('configures trust proxy to 1 for upstream proxy IP forwarding', () => {
+      expect(app.get('trust proxy')).toBe(1);
+    });
+
+    it('returns 404 JSON envelope for unregistered routes', async () => {
+      const res = await request(app).get('/api/v1/non-existent-endpoint-xyz');
+
+      expect(res.status).toBe(404);
+      expect(res.body).toMatchObject({
+        success: false,
+        message: expect.stringContaining('tidak ditemukan'),
+      });
+    });
+  });
 });

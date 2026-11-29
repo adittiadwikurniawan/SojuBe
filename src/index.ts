@@ -5,9 +5,11 @@ import { successResponse } from './utils/response';
 import {
   helmetMiddleware,
   corsMiddleware,
+  globalRateLimiter,
   authRateLimiter,
   aiRateLimiter,
 } from './middleware/security';
+import httpLogger from './middleware/httpLogger';
 import aiRoutes from './routes/ai';
 import authRoutes from './routes/auth';
 import dashboardRoutes from './routes/dashboard';
@@ -48,13 +50,24 @@ if (process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true') {
 const app = express();
 const PORT = process.env.PORT || 4000;
 
-// Security & Core Middleware
+// 1. Trust proxy: Aktifkan untuk membaca IP asli client di balik reverse proxy/load balancer
+app.set('trust proxy', 1);
+
+// 2. HTTP Logger: Logging request pertama kali sebelum diproses middleware lain
+app.use(httpLogger);
+
+// 3. Security Headers (Helmet) & CORS allowlist sebelum route
 app.use(helmetMiddleware);
 app.use(corsMiddleware);
+
+// 4. Rate Limiter Global: Proteksi DDoS & brute force sebelum body parser dan routes
+app.use(globalRateLimiter);
+
+// 5. Body Parser: Setelah rate limiter agar flood request tidak membebani parser server
 app.use(express.json({ limit: '7mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-// Rate limiting for auth and AI endpoints
+// 6. Rate limiting ketat untuk endpoint sensitif (Auth & AI)
 app.use('/api/v1/auth/login', authRateLimiter);
 app.use('/api/v1/auth/forgot-password', authRateLimiter);
 app.use('/api/v1/auth/reset-password', authRateLimiter);
@@ -126,14 +139,24 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
-// Error handling
+// 404 handler untuk route yang tidak terdaftar
+app.use((req, res) => {
+  res.status(404).json({
+    success: false,
+    message: `Route ${req.method} ${req.originalUrl || req.url} tidak ditemukan`,
+  });
+});
+
+// 7. Centralized Error Handling: Handler paling akhir untuk menangkap semua unhandled errors
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   if (process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true') {
     console.error(err);
   }
-  res.status(err.status || 500).json({
+  const statusCode =
+    err.status || err.statusCode || (err instanceof SyntaxError ? 400 : 500);
+  res.status(statusCode).json({
     success: false,
-    message: err.message || 'Internal server error'
+    message: err.message || 'Internal server error',
   });
 });
 
