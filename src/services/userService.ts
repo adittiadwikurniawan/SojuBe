@@ -12,7 +12,8 @@ export type UserErrorCode =
   | 'EMAIL_ALREADY_EXISTS'
   | 'SELF_ACTION_FORBIDDEN'
   | 'LAST_SUPER_ADMIN_PROTECTED'
-  | 'ACCOUNT_DISABLED';
+  | 'ACCOUNT_DISABLED'
+  | 'INVITE_EMAIL_FAILED';
 
 export class UserServiceError extends Error {
   public readonly code: UserErrorCode;
@@ -162,6 +163,7 @@ export interface CreateUserParams {
 export interface CreateUserResult {
   user: SafeUserRecord;
   inviteSent: boolean;
+  inviteError?: string;
 }
 
 export const createUser = async (params: CreateUserParams): Promise<CreateUserResult> => {
@@ -224,21 +226,38 @@ export const createUser = async (params: CreateUserParams): Promise<CreateUserRe
     select: USER_SAFE_SELECT,
   });
 
-  if (sendInvite) {
-    const issued = await issueToken({
-      purpose: 'ADMIN_INVITE',
-      targetType: 'ADMIN',
-      targetId: created.id,
-    });
+  let inviteSent = false;
+  let inviteError: string | undefined;
 
-    await sendAdminInviteEmail({
-      to: created.email,
-      nama: created.nama,
-      peran: created.peran,
-      token: issued.token,
-      invitedBy: params.actorName,
-      expiresInMinutes: issued.ttlMinutes,
-    });
+  if (sendInvite) {
+    try {
+      const issued = await issueToken({
+        purpose: 'ADMIN_INVITE',
+        targetType: 'ADMIN',
+        targetId: created.id,
+      });
+
+      await sendAdminInviteEmail({
+        to: created.email,
+        nama: created.nama,
+        peran: created.peran,
+        token: issued.token,
+        invitedBy: params.actorName,
+        expiresInMinutes: issued.ttlMinutes,
+      });
+      inviteSent = true;
+    } catch (err) {
+      inviteError = err instanceof Error ? err.message : String(err);
+      console.warn(`[UserService] Gagal mengirim email undangan ke ${created.email}:`, inviteError);
+      if (rawPassword.length < 8) {
+        await prisma.pengguna.delete({ where: { id: created.id } });
+        throw new UserServiceError(
+          'INVITE_EMAIL_FAILED',
+          `Gagal mengirim email undangan aktivasi: ${inviteError}. Mohon isi Password Awal secara manual agar akun dapat langsung digunakan.`,
+          500
+        );
+      }
+    }
   }
 
   await logManualAction(
@@ -246,7 +265,7 @@ export const createUser = async (params: CreateUserParams): Promise<CreateUserRe
     'pengguna',
     AksiLog.TAMBAH,
     created.email,
-    sendInvite
+    inviteSent
       ? `Admin baru dibuat dengan undangan: ${created.email}`
       : `Admin baru dibuat: ${created.email}`,
     created.id,
@@ -254,13 +273,15 @@ export const createUser = async (params: CreateUserParams): Promise<CreateUserRe
     {
       ...toAuditSnapshot(created),
       dibuatOleh: created.dibuatOleh,
-      undanganDikirim: sendInvite,
+      undanganDikirim: inviteSent,
+      ...(inviteError ? { catatanEmail: inviteError } : {}),
     }
   );
 
   return {
     user: created,
-    inviteSent: sendInvite,
+    inviteSent,
+    inviteError,
   };
 };
 

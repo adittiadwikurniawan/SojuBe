@@ -129,7 +129,7 @@ const renderBrandedEmailHtml = (params: BrandedEmailTemplateParams): string => {
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
           <tr>
             <td style="padding-bottom:28px;">
-              <span style="font-size:28px;font-weight:800;letter-spacing:-0.03em;color:#1565F5;">Buku Kita</span>
+              <span style="font-size:28px;font-weight:800;letter-spacing:-0.03em;color:#1565F5;">SOJU FnB</span>
             </td>
           </tr>
           <tr>
@@ -170,7 +170,7 @@ const renderBrandedEmailHtml = (params: BrandedEmailTemplateParams): string => {
                 </tr>
                 <tr>
                   <td style="font-size:12.5px;line-height:1.6;color:#475569;padding-bottom:18px;border-bottom:1px solid #E2E8F0;">
-                    Fakultas Vokasi Universitas Brawijaya, Jl. Veteran, Malang, Jawa Timur 65145
+                    SOJU FnB Management, Jl. Veteran, Malang, Jawa Timur 65145
                   </td>
                 </tr>
                 <tr>
@@ -178,7 +178,7 @@ const renderBrandedEmailHtml = (params: BrandedEmailTemplateParams): string => {
                     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
                       <tr>
                         <td style="font-size:18px;font-weight:800;letter-spacing:-0.02em;color:#1565F5;">
-                          Buku Kita
+                          SOJU FnB
                         </td>
                         <td align="right" style="font-size:12px;font-weight:700;color:#64748B;">
                           <span style="display:inline-block;padding:4px 8px;border-radius:6px;background-color:#F1F5F9;color:#475569;margin-left:6px;">X</span>

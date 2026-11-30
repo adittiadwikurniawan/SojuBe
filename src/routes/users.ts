@@ -64,12 +64,16 @@ router.post('/', async (req: AuthRequest, res: Response, next) => {
       sendInvite,
     });
 
+    const message = result.inviteSent
+      ? 'Akun Admin berhasil dibuat dan email undangan telah dikirim'
+      : result.inviteError
+      ? 'Akun Admin berhasil dibuat dengan password awal (email undangan tidak terkirim: SMTP tidak valid)'
+      : 'Akun Admin berhasil dibuat';
+
     res.status(201).json(
       successResponse(
         result.user,
-        result.inviteSent
-          ? 'Akun Admin berhasil dibuat dan email undangan telah dikirim'
-          : 'Akun Admin berhasil dibuat'
+        message
       )
     );
   } catch (error) {
