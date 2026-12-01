@@ -35,8 +35,8 @@ import {
   isMidtransProduction,
 } from './services/midtransService';
 import {
-  DEFAULT_OPENROUTER_MODEL,
-  GEMINI_GENERATION_MODEL,
+  getActiveEmbeddingModel,
+  getActiveGenerationModel,
   isGeminiConfigured,
   resolveAiProvider,
 } from './services/ai/geminiClient';
@@ -167,12 +167,10 @@ if (process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true') {
       `[Midtrans] env=${isMidtransProduction() ? 'PRODUCTION' : 'SANDBOX'} mockMode=${isMidtransMockMode()} keyLoaded=${Boolean(getMidtransServerKey())}`
     );
     const aiProvider = resolveAiProvider();
-    const aiModel =
-      aiProvider === 'openrouter'
-        ? process.env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL
-        : GEMINI_GENERATION_MODEL;
+    const aiModel = getActiveGenerationModel(aiProvider);
+    const aiEmbeddingModel = getActiveEmbeddingModel(aiProvider);
     console.log(
-      `[AI] provider=${aiProvider.toUpperCase()} model=${aiModel} keyLoaded=${isGeminiConfigured()}`
+      `[AI] provider=${aiProvider.toUpperCase()} model=${aiModel} embedding=${aiEmbeddingModel} keyLoaded=${isGeminiConfigured()}`
     );
   });
 }

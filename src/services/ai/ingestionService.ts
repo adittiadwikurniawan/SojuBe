@@ -496,6 +496,9 @@ export function createIngestionService(deps: IngestionServiceDependencies = {}) 
 
     const activeCmsRefs: string[] = [];
     for (const cms of activeCms) {
+      if (cms.key === 'ai_system_persona') {
+        continue;
+      }
       const sourceRef = `cms:${cms.id}`;
       activeCmsRefs.push(sourceRef);
       const doc = await upsertDerivedDocument({

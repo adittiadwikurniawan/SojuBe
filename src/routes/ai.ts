@@ -13,6 +13,13 @@ import {
   createAndIngestDocument,
   reindexAll,
 } from '../services/ai/ingestionService';
+import {
+  deleteManualAiDocument,
+  getAiPersonaConfig,
+  getAiSystemStatus,
+  listAiDocuments,
+  saveAiPersonaConfig,
+} from '../services/ai/aiConfigService';
 import { logManualAction } from '../services/auditLogService';
 
 type ManualAiSourceType = Extract<AiDocumentSourceType, 'SOP' | 'FAQ' | 'MANUAL'>;
@@ -192,6 +199,99 @@ router.post(
       res.status(201).json(
         successResponse(result, 'Dokumen AI berhasil ditambahkan dan diindeks')
       );
+    } catch (error) {
+      next(mapAiRouteError(error));
+    }
+  }
+);
+
+// GET /api/v1/ai/status (ADMIN + SUPER_ADMIN)
+router.get('/status', async (_req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const status = await getAiSystemStatus();
+    res.status(200).json(successResponse(status));
+  } catch (error) {
+    next(mapAiRouteError(error));
+  }
+});
+
+// GET /api/v1/ai/documents (SUPER_ADMIN only)
+router.get(
+  '/documents',
+  authorizeRoles('SUPER_ADMIN'),
+  async (_req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+      const documents = await listAiDocuments();
+      res.status(200).json(successResponse(documents));
+    } catch (error) {
+      next(mapAiRouteError(error));
+    }
+  }
+);
+
+// DELETE /api/v1/ai/documents/:id (SUPER_ADMIN only)
+router.delete(
+  '/documents/:id',
+  authorizeRoles('SUPER_ADMIN'),
+  async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+      const documentId = parsePositiveIntParam(req.params.id, 'ID dokumen AI');
+      const deleted = await deleteManualAiDocument(documentId);
+
+      await logManualAction(
+        req.user!.id,
+        'AiDocument',
+        AksiLog.HAPUS,
+        deleted.title,
+        `Menghapus dokumen pengetahuan AI "${deleted.title}" oleh ${req.user!.email}`,
+        deleted.id
+      );
+
+      res.status(200).json(successResponse(deleted, 'Dokumen pengetahuan AI berhasil dihapus'));
+    } catch (error) {
+      next(mapAiRouteError(error));
+    }
+  }
+);
+
+// GET /api/v1/ai/config (SUPER_ADMIN only)
+router.get(
+  '/config',
+  authorizeRoles('SUPER_ADMIN'),
+  async (_req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+      const config = await getAiPersonaConfig();
+      res.status(200).json(successResponse(config));
+    } catch (error) {
+      next(mapAiRouteError(error));
+    }
+  }
+);
+
+// PUT /api/v1/ai/config (SUPER_ADMIN only)
+router.put(
+  '/config',
+  authorizeRoles('SUPER_ADMIN'),
+  async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+      const saved = await saveAiPersonaConfig({
+        actorId: req.user!.id,
+        tone: req.body?.tone,
+        customInstructions: req.body?.customInstructions,
+      });
+
+      await logManualAction(
+        req.user!.id,
+        'AiConfig',
+        AksiLog.UBAH,
+        'Konfigurasi Persona SOJU AI',
+        `Memperbarui gaya bahasa (${saved.tone}) dan instruksi khusus AI oleh ${req.user!.email}`,
+        undefined,
+        undefined,
+        saved
+      );
+
+      res.status(200).json(successResponse(saved, 'Konfigurasi persona SOJU AI berhasil disimpan'));
     } catch (error) {
       next(mapAiRouteError(error));
     }

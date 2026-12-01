@@ -6,6 +6,7 @@ import defaultActionDraftService, {
   type BuildActionDraftParams,
 } from './actionDraftService';
 import defaultGeminiClient, { type GeminiClient } from './geminiClient';
+import { formatPersonaDirective, getAiPersonaConfig } from './aiConfigService';
 import { sanitizePii } from './ingestionService';
 import { classifyIntent, type IntentClassification } from './intentRouter';
 import {
@@ -137,6 +138,7 @@ export interface AiChatServiceDependencies {
   sqlToolsService?: SqlToolsExecutorLike;
   vectorRetriever?: VectorRetrieverLike;
   actionDraftService?: ActionDraftBuilderLike;
+  getCustomPersona?: () => Promise<string | undefined>;
   now?: () => Date;
 }
 
@@ -279,6 +281,14 @@ export function createAiChatService(deps: AiChatServiceDependencies = {}) {
   const sqlToolsService = deps.sqlToolsService ?? defaultSqlToolsService;
   const vectorRetriever = deps.vectorRetriever ?? defaultVectorRetriever;
   const actionDraftService = deps.actionDraftService ?? defaultActionDraftService;
+  const getCustomPersona =
+    deps.getCustomPersona ??
+    (deps.prisma
+      ? async () => undefined
+      : async () => {
+          const config = await getAiPersonaConfig();
+          return formatPersonaDirective(config);
+        });
   const getNow = deps.now ?? (() => new Date());
 
   async function sendMessage(params: SendChatMessageParams): Promise<SendChatMessageResult> {
@@ -382,6 +392,7 @@ export function createAiChatService(deps: AiChatServiceDependencies = {}) {
         ...docCitations,
       ];
 
+      const customPersona = await getCustomPersona().catch(() => undefined);
       const grounded = buildGroundedPrompt({
         query: normalizedMessage,
         callerRole,
@@ -389,6 +400,7 @@ export function createAiChatService(deps: AiChatServiceDependencies = {}) {
         sqlResults,
         retrievedChunks,
         history: historyTurns,
+        customPersona,
       });
 
       const rawAnswer = await geminiClient.generateGroundedAnswer({
@@ -417,12 +429,14 @@ export function createAiChatService(deps: AiChatServiceDependencies = {}) {
         citations = [];
         actions = [];
       } else {
+        const customPersona = await getCustomPersona().catch(() => undefined);
         const grounded = buildGroundedPrompt({
           query: normalizedMessage,
           callerRole,
           routePath: 'VECTOR_RAG',
           retrievedChunks: retrieval.chunks,
           history: historyTurns,
+          customPersona,
         });
 
         const rawAnswer = await geminiClient.generateGroundedAnswer({

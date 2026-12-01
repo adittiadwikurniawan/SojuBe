@@ -1,10 +1,12 @@
 import { GoogleGenAI } from '@google/genai';
 
 export const GEMINI_GENERATION_MODEL = 'gemini-3.8-flash' as const;
+export const GEMINI_FALLBACK_GENERATION_MODEL = 'gemini-3.5-flash-lite' as const;
 export const GEMINI_EMBEDDING_MODEL = 'gemini-embedding-001' as const;
 export const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1' as const;
-export const DEFAULT_OPENROUTER_MODEL = 'google/gemini-2.5-flash' as const;
+export const DEFAULT_OPENROUTER_MODEL = 'google/gemini-3.5-flash-lite' as const;
 export const DEFAULT_OPENROUTER_EMBEDDING_MODEL = 'openai/text-embedding-3-small' as const;
+const PRIMARY_GEMINI_TIMEOUT_MS = 12_000;
 
 export type AiProvider = 'gemini' | 'openrouter';
 
@@ -64,6 +66,11 @@ export interface CreateGeminiClientOptions {
   sdk?: GeminiSdkLike;
 }
 
+export function isGeminiApiKeyConfigured(apiKey = process.env.GEMINI_API_KEY): boolean {
+  const trimmed = apiKey?.trim();
+  return Boolean(trimmed && trimmed !== 'CHANGE_ME_GEMINI_API_KEY');
+}
+
 export function isOpenRouterConfigured(apiKey = process.env.OPENROUTER_API_KEY): boolean {
   const trimmed = apiKey?.trim();
   return Boolean(trimmed && trimmed !== 'CHANGE_ME_OPENROUTER_API_KEY');
@@ -74,10 +81,21 @@ export function resolveAiProvider(): AiProvider {
   if (explicit === 'openrouter') {
     return 'openrouter';
   }
-  if (explicit === 'gemini') {
-    return 'gemini';
+  return 'gemini';
+}
+
+export function getActiveGenerationModel(provider: AiProvider = resolveAiProvider()): string {
+  if (provider === 'openrouter') {
+    return process.env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL;
   }
-  return isOpenRouterConfigured() ? 'openrouter' : 'gemini';
+  return process.env.GEMINI_MODEL?.trim() || GEMINI_GENERATION_MODEL;
+}
+
+export function getActiveEmbeddingModel(provider: AiProvider = resolveAiProvider()): string {
+  if (provider === 'openrouter') {
+    return process.env.OPENROUTER_EMBEDDING_MODEL?.trim() || DEFAULT_OPENROUTER_EMBEDDING_MODEL;
+  }
+  return process.env.GEMINI_EMBEDDING_MODEL?.trim() || GEMINI_EMBEDDING_MODEL;
 }
 
 export function isGeminiConfigured(apiKey?: string): boolean {
@@ -85,9 +103,10 @@ export function isGeminiConfigured(apiKey?: string): boolean {
     const trimmed = apiKey.trim();
     return Boolean(trimmed && trimmed !== 'CHANGE_ME_GEMINI_API_KEY');
   }
-  const geminiKey = process.env.GEMINI_API_KEY?.trim();
-  const hasGemini = Boolean(geminiKey && geminiKey !== 'CHANGE_ME_GEMINI_API_KEY');
-  return hasGemini || isOpenRouterConfigured();
+  if (resolveAiProvider() === 'openrouter') {
+    return isOpenRouterConfigured();
+  }
+  return isGeminiApiKeyConfigured();
 }
 
 function getOpenRouterApiKey(): string {
@@ -175,6 +194,57 @@ async function openRouterGenerateAnswer(params: GenerateGroundedAnswerParams): P
   return (json.choices?.[0]?.message?.content ?? '').trim();
 }
 
+function isRetryableGeminiError(error: unknown): boolean {
+  const status = typeof (error as { status?: unknown })?.status === 'number'
+    ? (error as { status: number }).status
+    : undefined;
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /\b(429|503|504|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|TIMEOUT)\b/i.test(
+    message
+  );
+}
+
+function formatGeminiError(error: unknown): Error {
+  const message = error instanceof Error ? error.message : String(error ?? 'Unknown error');
+  if (/\b(401|403|API_KEY_INVALID|PERMISSION_DENIED|API key not valid)\b/i.test(message)) {
+    return new Error(
+      'GEMINI_API_KEY Google AI Studio tidak valid atau ditolak. Periksa API key pada konfigurasi backend.'
+    );
+  }
+  if (/\b(429|RESOURCE_EXHAUSTED|quota)\b/i.test(message)) {
+    return new Error(
+      'Kuota Gemini API Google AI Studio sedang mencapai batas sementara. Coba lagi beberapa saat lagi.'
+    );
+  }
+  if (/\b(503|UNAVAILABLE|high demand|overloaded)\b/i.test(message)) {
+    return new Error(
+      'Server Gemini Google AI Studio sedang mengalami lonjakan trafik sementara. Silakan kirim ulang pesan Anda.'
+    );
+  }
+  return error instanceof Error ? error : new Error(message);
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`GEMINI_TIMEOUT after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 function resolveSdk(options?: CreateGeminiClientOptions): GeminiSdkLike {
   if (options?.sdk) {
     return options.sdk;
@@ -223,18 +293,29 @@ export function createGeminiClient(options?: CreateGeminiClientOptions): GeminiC
         config.title = embedOptions.title.trim();
       }
 
-      const response = await getSdk().models.embedContent({
-        model: GEMINI_EMBEDDING_MODEL,
-        contents: normalized,
-        config,
-      });
+      const embeddingModel = options?.sdk
+        ? GEMINI_EMBEDDING_MODEL
+        : getActiveEmbeddingModel('gemini');
 
-      const values = response.embeddings?.[0]?.values;
-      if (!Array.isArray(values) || values.length === 0) {
-        throw new Error('Gemini embedding response tidak mengembalikan vektor yang valid.');
+      try {
+        const response = await getSdk().models.embedContent({
+          model: embeddingModel,
+          contents: normalized,
+          config,
+        });
+
+        const values = response.embeddings?.[0]?.values;
+        if (!Array.isArray(values) || values.length === 0) {
+          throw new Error('Gemini embedding response tidak mengembalikan vektor yang valid.');
+        }
+
+        return values;
+      } catch (error) {
+        if (options?.sdk) {
+          throw error;
+        }
+        throw formatGeminiError(error);
       }
-
-      return values;
     },
 
     async generateGroundedAnswer(params: GenerateGroundedAnswerParams): Promise<string> {
@@ -259,19 +340,56 @@ export function createGeminiClient(options?: CreateGeminiClientOptions): GeminiC
         generationConfig.max_output_tokens = params.maxOutputTokens;
       }
 
-      const interaction = await getSdk().interactions.create({
-        model: GEMINI_GENERATION_MODEL,
+      const basePayload = {
         input: prompt,
-        store: false,
+        store: false as const,
         ...(params.systemInstruction?.trim()
           ? { system_instruction: params.systemInstruction.trim() }
           : {}),
         ...(Object.keys(generationConfig).length > 0
           ? { generation_config: generationConfig }
           : {}),
-      });
+      };
 
-      return (interaction.output_text ?? '').trim();
+      if (options?.sdk) {
+        const interaction = await getSdk().interactions.create({
+          model: GEMINI_GENERATION_MODEL,
+          ...basePayload,
+        });
+        return (interaction.output_text ?? '').trim();
+      }
+
+      const primaryModel = getActiveGenerationModel('gemini');
+      const candidateModels = Array.from(
+        new Set([primaryModel, GEMINI_FALLBACK_GENERATION_MODEL, GEMINI_GENERATION_MODEL])
+      );
+
+      let lastError: unknown;
+      for (let idx = 0; idx < candidateModels.length; idx += 1) {
+        const model = candidateModels[idx];
+        const hasFallback = idx < candidateModels.length - 1;
+        try {
+          const call = getSdk().interactions.create({
+            model,
+            ...basePayload,
+          });
+          const interaction = hasFallback
+            ? await withTimeout(call, PRIMARY_GEMINI_TIMEOUT_MS)
+            : await call;
+          return (interaction.output_text ?? '').trim();
+        } catch (error) {
+          lastError = error;
+          if (hasFallback && isRetryableGeminiError(error)) {
+            console.warn(
+              `[GeminiClient] Model "${model}" tidak tersedia sementara, beralih ke "${candidateModels[idx + 1]}".`
+            );
+            continue;
+          }
+          throw formatGeminiError(error);
+        }
+      }
+
+      throw formatGeminiError(lastError);
     },
   };
 }
