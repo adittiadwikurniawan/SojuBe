@@ -4,8 +4,11 @@ import { StatusPembayaran, StatusPesananPelanggan } from '@prisma/client';
 import app from '../src/index';
 import prisma from '../src/utils/database';
 import {
+  assertMidtransKeyMatchesEnvironment,
   computeMidtransSignature,
   createSnapTransaction,
+  getMidtransSnapEndpoint,
+  getMidtransStatusEndpoint,
   mapMidtransStatus,
   MidtransServiceError,
   verifyMidtransSignature,
@@ -96,6 +99,26 @@ describe('Midtrans Snap Service & Webhook SHA-512', () => {
           items: [],
         })
       ).rejects.toBeInstanceOf(MidtransServiceError);
+    });
+
+    it('switches Snap & Status endpoints for production and guards against sandbox/production key mismatch', () => {
+      const prevProd = process.env.MIDTRANS_IS_PRODUCTION;
+      try {
+        process.env.MIDTRANS_IS_PRODUCTION = 'false';
+        expect(getMidtransSnapEndpoint()).toBe('https://app.sandbox.midtrans.com/snap/v1/transactions');
+        expect(getMidtransStatusEndpoint('PSN-99')).toBe('https://api.sandbox.midtrans.com/v2/PSN-99/status');
+        expect(() => assertMidtransKeyMatchesEnvironment('SB-Mid-server-abc')).not.toThrow();
+        expect(() => assertMidtransKeyMatchesEnvironment('Mid-server-prod-abc')).toThrow(MidtransServiceError);
+
+        process.env.MIDTRANS_IS_PRODUCTION = 'true';
+        expect(getMidtransSnapEndpoint()).toBe('https://app.midtrans.com/snap/v1/transactions');
+        expect(getMidtransStatusEndpoint('PSN-99')).toBe('https://api.midtrans.com/v2/PSN-99/status');
+        expect(() => assertMidtransKeyMatchesEnvironment('Mid-server-prod-abc')).not.toThrow();
+        expect(() => assertMidtransKeyMatchesEnvironment('SB-Mid-server-abc')).toThrow(MidtransServiceError);
+      } finally {
+        if (prevProd === undefined) delete process.env.MIDTRANS_IS_PRODUCTION;
+        else process.env.MIDTRANS_IS_PRODUCTION = prevProd;
+      }
     });
   });
 

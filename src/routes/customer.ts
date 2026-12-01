@@ -15,7 +15,12 @@ import {
   resetCustomerPassword,
   verifyCustomerEmail,
 } from '../services/customerAuthService';
-import { createSnapTransaction, MidtransServiceError } from '../services/midtransService';
+import {
+  applyMidtransPaymentUpdate,
+  createSnapTransaction,
+  fetchMidtransTransactionStatus,
+  MidtransServiceError,
+} from '../services/midtransService';
 
 const router = Router();
 
@@ -271,6 +276,52 @@ router.get('/pesanan/:id', async (req: CustomerRequest, res: Response, next) => 
     if (!pesanan) throw errorResponse('Pesanan tidak ditemukan', 404);
     res.json(successResponse(pesanan));
   } catch (error) { next(error); }
+});
+
+// POST /api/customer/pesanan/:id/sync-payment
+// Sinkronisasi aktif status pembayaran langsung ke Midtrans Status API (solusi webhook tertunda / lokal).
+router.post('/pesanan/:id/sync-payment', async (req: CustomerRequest, res: Response, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw errorResponse('ID pesanan tidak valid', 400);
+    }
+    const existing = await prisma.pesananPelanggan.findFirst({
+      where: { id, pelangganId: req.customer!.id },
+      include: { item: true },
+    });
+    if (!existing) throw errorResponse('Pesanan tidak ditemukan', 404);
+
+    if (existing.paymentStatus === 'PAID') {
+      res.json(successResponse(existing, 'Pembayaran sudah tercatat Lunas'));
+      return;
+    }
+
+    const orderKey = existing.midtransOrderId || existing.kode;
+    const remoteStatus = await fetchMidtransTransactionStatus(orderKey);
+
+    await applyMidtransPaymentUpdate({
+      orderId: orderKey,
+      transactionStatus: remoteStatus.transactionStatus,
+      fraudStatus: remoteStatus.fraudStatus,
+      paymentType: remoteStatus.paymentType,
+      sourceLabel: 'Sinkronisasi Status Midtrans',
+    });
+
+    const refreshed = await prisma.pesananPelanggan.findFirst({
+      where: { id: existing.id, pelangganId: req.customer!.id },
+      include: { item: true },
+    });
+
+    const msg =
+      refreshed?.paymentStatus === 'PAID'
+        ? 'Pembayaran berhasil terverifikasi Lunas via Midtrans'
+        : `Status pembayaran terbaru: ${remoteStatus.transactionStatus.toUpperCase()}`;
+
+    res.json(successResponse(refreshed ?? existing, msg));
+  } catch (error) {
+    next(mapServiceError(error));
+  }
 });
 
 // POST /api/customer/checkout; price and product details are read from DB, never trusted from browser.
