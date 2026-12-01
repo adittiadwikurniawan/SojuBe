@@ -1,8 +1,12 @@
 import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
 import prisma from '../utils/database';
 import { consumeToken, issueToken, TokenServiceError } from './tokenService';
 import { sendPasswordResetEmail, sendVerificationEmail } from './emailService';
+import {
+  issueRefreshSession,
+  revokeAllSessionsForTarget,
+  signCustomerAccessToken,
+} from './sessionService';
 
 export type CustomerAuthErrorCode =
   | 'INVALID_INPUT'
@@ -71,11 +75,7 @@ export const publicCustomer = (customer: PublicCustomerRecord) => ({
 });
 
 export const signCustomerToken = (id: number, email: string): string => {
-  const secret = process.env.JWT_SECRET;
-  if (!secret) {
-    throw new Error('JWT_SECRET belum diatur di environment');
-  }
-  return jwt.sign({ id, email, type: 'customer' }, secret, { expiresIn: '30d' });
+  return signCustomerAccessToken(id, email);
 };
 
 export interface RegisterCustomerParams {
@@ -85,11 +85,15 @@ export interface RegisterCustomerParams {
   alamat: string;
   password: string;
   promosiDiizinkan?: boolean;
+  userAgent?: string | null;
+  ipAddress?: string | null;
 }
 
 export interface LoginCustomerParams {
   email: string;
   password: string;
+  userAgent?: string | null;
+  ipAddress?: string | null;
 }
 
 export interface ResetCustomerPasswordParams {
@@ -159,8 +163,16 @@ export const registerCustomer = async (params: RegisterCustomerParams) => {
     expiresInMinutes: issued.ttlMinutes,
   });
 
+  const session = await issueRefreshSession({
+    targetType: 'CUSTOMER',
+    targetId: customer.id,
+    userAgent: params.userAgent,
+    ipAddress: params.ipAddress,
+  });
+
   return {
     token: signCustomerToken(customer.id, customer.email),
+    refreshToken: session.refreshToken,
     customer: publicCustomer(customer),
   };
 };
@@ -173,8 +185,16 @@ export const loginCustomer = async (params: LoginCustomerParams) => {
     where: { email },
   });
 
-  if (!customer?.aktif || !(await bcrypt.compare(password, customer.passwordHash))) {
+  if (!customer || !(await bcrypt.compare(password, customer.passwordHash))) {
     throw new CustomerAuthServiceError('INVALID_CREDENTIALS', 'Email atau password salah', 401);
+  }
+
+  if (!customer.aktif) {
+    throw new CustomerAuthServiceError(
+      'ACCOUNT_DISABLED',
+      'Akun customer dinonaktifkan. Hubungi admin.',
+      403
+    );
   }
 
   const updated = await prisma.pelanggan.update({
@@ -182,8 +202,16 @@ export const loginCustomer = async (params: LoginCustomerParams) => {
     data: { terakhirMasukPada: new Date() },
   });
 
+  const session = await issueRefreshSession({
+    targetType: 'CUSTOMER',
+    targetId: updated.id,
+    userAgent: params.userAgent,
+    ipAddress: params.ipAddress,
+  });
+
   return {
     token: signCustomerToken(updated.id, updated.email),
+    refreshToken: session.refreshToken,
     customer: publicCustomer(updated),
   };
 };
@@ -383,6 +411,8 @@ export const resetCustomerPassword = async (params: ResetCustomerPasswordParams)
     data: { passwordHash },
   });
 
+  await revokeAllSessionsForTarget('CUSTOMER', customer.id);
+
   return {
     message: CUSTOMER_RESET_PASSWORD_SUCCESS_MESSAGE,
   };
@@ -444,6 +474,8 @@ export const changeCustomerPassword = async (params: ChangeCustomerPasswordParam
     where: { id: customer.id },
     data: { passwordHash },
   });
+
+  await revokeAllSessionsForTarget('CUSTOMER', customer.id);
 
   return {
     message: CUSTOMER_CHANGE_PASSWORD_SUCCESS_MESSAGE,

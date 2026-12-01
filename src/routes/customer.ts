@@ -21,11 +21,27 @@ import {
   fetchMidtransTransactionStatus,
   MidtransServiceError,
 } from '../services/midtransService';
+import {
+  issueRefreshSession,
+  revokeRefreshSession,
+  rotateRefreshSession,
+  SessionServiceError,
+  signCustomerAccessToken,
+} from '../services/sessionService';
+import {
+  clearCustomerAuthCookies,
+  getCustomerRefreshTokenFromRequest,
+  setCustomerAuthCookies,
+} from '../utils/authCookies';
 
 const router = Router();
 
 const mapServiceError = (error: unknown) => {
-  if (error instanceof CustomerAuthServiceError || error instanceof MidtransServiceError) {
+  if (
+    error instanceof CustomerAuthServiceError ||
+    error instanceof MidtransServiceError ||
+    error instanceof SessionServiceError
+  ) {
     return errorResponse(error.message, error.status);
   }
   return error;
@@ -94,6 +110,12 @@ router.post('/auth/daftar', async (req, res, next) => {
       alamat: typeof req.body?.alamat === 'string' ? req.body.alamat : '',
       password: typeof req.body?.password === 'string' ? req.body.password : '',
       promosiDiizinkan: req.body?.promosiDiizinkan === true,
+      userAgent: req.get('user-agent') || null,
+      ipAddress: req.ip || null,
+    });
+    setCustomerAuthCookies(res, {
+      accessToken: result.token,
+      refreshToken: result.refreshToken,
     });
     res.status(201).json(successResponse(result));
   } catch (error) {
@@ -107,9 +129,61 @@ router.post('/auth/masuk', async (req, res, next) => {
     const result = await loginCustomer({
       email: typeof req.body?.email === 'string' ? req.body.email : '',
       password: typeof req.body?.password === 'string' ? req.body.password : '',
+      userAgent: req.get('user-agent') || null,
+      ipAddress: req.ip || null,
+    });
+    setCustomerAuthCookies(res, {
+      accessToken: result.token,
+      refreshToken: result.refreshToken,
     });
     res.json(successResponse(result));
   } catch (error) {
+    next(mapServiceError(error));
+  }
+});
+
+// POST /api/customer/auth/refresh
+router.post('/auth/refresh', async (req, res, next) => {
+  try {
+    const rawRefreshToken = getCustomerRefreshTokenFromRequest(req);
+    if (!rawRefreshToken) {
+      clearCustomerAuthCookies(res);
+      throw errorResponse('Refresh token customer tidak ditemukan. Silakan masuk kembali.', 401);
+    }
+
+    const rotated = await rotateRefreshSession({
+      rawToken: rawRefreshToken,
+      targetType: 'CUSTOMER',
+      userAgent: req.get('user-agent') || null,
+      ipAddress: req.ip || null,
+    });
+
+    setCustomerAuthCookies(res, {
+      accessToken: rotated.accessToken,
+      refreshToken: rotated.refreshToken,
+    });
+
+    res.status(200).json(
+      successResponse({
+        token: rotated.accessToken,
+        refreshToken: rotated.refreshToken,
+      })
+    );
+  } catch (error) {
+    clearCustomerAuthCookies(res);
+    next(mapServiceError(error));
+  }
+});
+
+// POST /api/customer/auth/keluar
+router.post('/auth/keluar', async (req, res, next) => {
+  try {
+    const rawRefreshToken = getCustomerRefreshTokenFromRequest(req);
+    await revokeRefreshSession(rawRefreshToken);
+    clearCustomerAuthCookies(res);
+    res.status(200).json(successResponse(null, 'Berhasil keluar dan sesi customer telah dicabut'));
+  } catch (error) {
+    clearCustomerAuthCookies(res);
     next(mapServiceError(error));
   }
 });
@@ -187,6 +261,17 @@ router.post('/ubah-password', async (req: CustomerRequest, res: Response, next) 
       customerId: req.customer!.id,
       passwordLama,
       passwordBaru,
+    });
+    const nextAccess = signCustomerAccessToken(req.customer!.id, req.customer!.email);
+    const nextSession = await issueRefreshSession({
+      targetType: 'CUSTOMER',
+      targetId: req.customer!.id,
+      userAgent: req.get('user-agent') || null,
+      ipAddress: req.ip || null,
+    });
+    setCustomerAuthCookies(res, {
+      accessToken: nextAccess,
+      refreshToken: nextSession.refreshToken,
     });
     res.status(200).json(successResponse(null, result.message));
   } catch (error) {

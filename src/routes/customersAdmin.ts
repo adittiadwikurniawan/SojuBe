@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import { AksiLog } from '@prisma/client';
 import { authenticate, authorizeRoles, AuthRequest } from '../middleware/auth';
 import { logManualAction } from '../services/auditLogService';
+import { revokeAllSessionsForTarget } from '../services/sessionService';
 import prisma from '../utils/database';
 import { errorResponse, successResponse } from '../utils/response';
 
@@ -91,6 +92,9 @@ router.patch('/:id/status', async (req: AuthRequest, res: Response, next) => {
     if (!existing) throw errorResponse('Customer tidak ditemukan', 404);
     if (existing.aktif === aktif) return res.json(successResponse(existing, 'Status akun tidak berubah'));
     const updated = await prisma.pelanggan.update({ where: { id }, data: { aktif }, select: { id: true, nama: true, email: true, aktif: true } });
+    if (!aktif) {
+      await revokeAllSessionsForTarget('CUSTOMER', id);
+    }
     await logManualAction(
       req.user!.id, 'pelanggan', AksiLog.UBAH, `Customer #${id}`,
       aktif ? 'Akun customer diaktifkan kembali' : 'Akun customer dinonaktifkan',

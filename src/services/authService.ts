@@ -1,8 +1,12 @@
 import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
 import prisma from '../utils/database';
 import { consumeToken, issueToken, TokenServiceError } from './tokenService';
 import { sendPasswordResetEmail } from './emailService';
+import {
+  issueRefreshSession,
+  revokeAllSessionsForTarget,
+  signAdminAccessToken,
+} from './sessionService';
 
 export type AuthErrorCode =
   | 'INVALID_CREDENTIALS'
@@ -32,6 +36,8 @@ export const RESET_PASSWORD_SUCCESS_MESSAGE =
 export interface LoginParams {
   email: string;
   password: string;
+  userAgent?: string | null;
+  ipAddress?: string | null;
 }
 
 export interface ResetPasswordParams {
@@ -64,26 +70,23 @@ export const login = async (params: LoginParams) => {
     );
   }
 
-  // Dibaca saat dipanggil (bukan saat modul dimuat) supaya .env sudah ter-load.
-  const JWT_SECRET = process.env.JWT_SECRET;
-  if (!JWT_SECRET) {
-    throw new Error('JWT_SECRET belum diatur di environment');
-  }
-
   const terakhirMasukPada = new Date();
   await prisma.pengguna.update({
     where: { id: user.id },
     data: { terakhirMasukPada },
   });
 
-  const token = jwt.sign(
-    { id: user.id, email: user.email, type: 'admin' },
-    JWT_SECRET,
-    { expiresIn: '7d' }
-  );
+  const token = signAdminAccessToken(user.id, user.email);
+  const session = await issueRefreshSession({
+    targetType: 'ADMIN',
+    targetId: user.id,
+    userAgent: params.userAgent,
+    ipAddress: params.ipAddress,
+  });
 
   return {
     token,
+    refreshToken: session.refreshToken,
     user: {
       id: user.id,
       nama: user.nama,
@@ -178,6 +181,8 @@ export const resetPassword = async (params: ResetPasswordParams) => {
     where: { id: user.id },
     data: { passwordHash },
   });
+
+  await revokeAllSessionsForTarget('ADMIN', user.id);
 
   return {
     message: RESET_PASSWORD_SUCCESS_MESSAGE,

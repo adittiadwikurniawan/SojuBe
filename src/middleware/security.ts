@@ -88,20 +88,25 @@ export const createGlobalRateLimiter = (overrides?: Partial<RateLimitOptions>) =
 
 export const globalRateLimiter = createGlobalRateLimiter();
 
-export const createAuthRateLimiter = (overrides?: Partial<RateLimitOptions>) =>
-  rateLimit({
+export const createAuthRateLimiter = (overrides?: Partial<RateLimitOptions>) => {
+  const configuredLimit = Number(process.env.AUTH_RATE_LIMIT_MAX);
+  const strictLimit =
+    Number.isFinite(configuredLimit) && configuredLimit > 0 ? configuredLimit : 10;
+
+  return rateLimit({
     windowMs: 15 * 60 * 1000,
-    limit: 20,
+    limit: strictLimit,
     standardHeaders: true,
     legacyHeaders: false,
     handler: (_req, res) => {
       res.status(429).json({
         success: false,
-        message: 'Terlalu banyak percobaan autentikasi. Silakan coba lagi beberapa saat.',
+        message: 'Terlalu banyak percobaan autentikasi. Silakan coba lagi setelah 15 menit.',
       });
     },
     ...overrides,
   });
+};
 
 export const createAiRateLimiter = (overrides?: Partial<RateLimitOptions>) =>
   rateLimit({

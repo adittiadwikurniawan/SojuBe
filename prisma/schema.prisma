@@ -122,6 +122,7 @@ model Pengguna {
   cmsContent          CmsContent[]
   kampanyePelanggan   KampanyePelanggan[]
   passwordResetTokens PasswordResetToken[]
+  refreshSessions     RefreshSession[]
   aiDocuments         AiDocument[]
   aiConversations     AiConversation[]
 
@@ -210,6 +211,7 @@ model Pelanggan {
 
   pesanan             PesananPelanggan[]
   passwordResetTokens PasswordResetToken[]
+  refreshSessions     RefreshSession[]
 
   @@map("pelanggan")
   @@index([aktif, terakhirMasukPada])
@@ -420,6 +422,28 @@ model PasswordResetToken {
   @@index([purpose, expiresAt])
   @@index([penggunaId])
   @@index([pelangganId])
+}
+
+/// Sesi Refresh Token tersimpan di database (SHA-256 hash) untuk rotasi & revokasi penuh saat logout/ganti password.
+model RefreshSession {
+  id          Int             @id @default(autoincrement())
+  tokenHash   String          @unique @map("token_hash") @db.VarChar(64)
+  targetType  TokenTargetType @map("target_type")
+  penggunaId  Int?            @map("pengguna_id")
+  pelangganId Int?            @map("pelanggan_id")
+  userAgent   String?         @map("user_agent") @db.VarChar(255)
+  ipAddress   String?         @map("ip_address") @db.VarChar(64)
+  expiresAt   DateTime        @map("expires_at") @db.DateTime(0)
+  revokedAt   DateTime?       @map("revoked_at") @db.DateTime(0)
+  createdAt   DateTime        @default(now()) @map("created_at") @db.DateTime(0)
+
+  pengguna  Pengguna?  @relation(fields: [penggunaId], references: [id], onDelete: Cascade)
+  pelanggan Pelanggan? @relation(fields: [pelangganId], references: [id], onDelete: Cascade)
+
+  @@map("refresh_session")
+  @@index([targetType, expiresAt])
+  @@index([penggunaId, revokedAt])
+  @@index([pelangganId, revokedAt])
 }
 
 /// Dokumen pengetahuan untuk Hybrid RAG (SOP, FAQ, Produk, CMS, Manual). Dilarang memuat PII pelanggan.

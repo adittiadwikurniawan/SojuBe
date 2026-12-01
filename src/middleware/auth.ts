@@ -2,19 +2,19 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { errorResponse } from '../utils/response';
 import prisma from '../utils/database';
+import { getAdminAccessTokenFromRequest } from '../utils/authCookies';
 
 export interface AuthRequest extends Request {
   user?: { id: number; email: string; role: 'ADMIN' | 'SUPER_ADMIN' };
 }
 
 export const authenticate = async (req: AuthRequest, res: Response, next: NextFunction) => {
-  const authHeader = req.headers.authorization;
+  const token = getAdminAccessTokenFromRequest(req);
 
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  if (!token) {
     return next(errorResponse('Unauthorized - No token provided', 401));
   }
 
-  const token = authHeader.substring(7);
   const JWT_SECRET = process.env.JWT_SECRET;
   if (!JWT_SECRET) {
     return next(new Error('JWT_SECRET belum diatur di environment'));
@@ -22,7 +22,9 @@ export const authenticate = async (req: AuthRequest, res: Response, next: NextFu
 
   try {
     const decoded = jwt.verify(token, JWT_SECRET) as { id: number; email: string; type?: string };
-    if (decoded.type === 'customer') return next(errorResponse('Token customer tidak dapat digunakan untuk admin', 401));
+    if (decoded.type === 'customer') {
+      return next(errorResponse('Token customer tidak dapat digunakan untuk admin', 401));
+    }
     const user = await prisma.pengguna.findUnique({
       where: { id: decoded.id },
       select: { id: true, email: true, peran: true, aktif: true },

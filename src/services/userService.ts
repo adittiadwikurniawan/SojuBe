@@ -5,6 +5,7 @@ import prisma from '../utils/database';
 import { logManualAction } from './auditLogService';
 import { issueToken } from './tokenService';
 import { sendAdminInviteEmail, sendPasswordResetEmail } from './emailService';
+import { revokeAllSessionsForTarget } from './sessionService';
 
 export type UserErrorCode =
   | 'INVALID_INPUT'
@@ -435,6 +436,10 @@ export const updateUserStatus = async (
     data: { aktif: params.aktif },
     select: USER_SAFE_SELECT,
   });
+
+  if (!params.aktif) {
+    await revokeAllSessionsForTarget('ADMIN', targetId);
+  }
 
   await logManualAction(
     actorId,
