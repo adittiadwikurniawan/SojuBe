@@ -70,13 +70,21 @@ export const createCorsMiddleware = (options?: CorsCheckOptions) =>
 
 export const corsMiddleware = createCorsMiddleware();
 
-export const createGlobalRateLimiter = (overrides?: Partial<RateLimitOptions>) =>
-  rateLimit({
+export const createGlobalRateLimiter = (overrides?: Partial<RateLimitOptions>) => {
+  const configuredLimit = Number(process.env.GLOBAL_RATE_LIMIT_MAX);
+  const defaultLimit = process.env.NODE_ENV === 'production' ? 600 : 2000;
+  const globalLimit =
+    Number.isFinite(configuredLimit) && configuredLimit > 0 ? configuredLimit : defaultLimit;
+
+  return rateLimit({
     windowMs: 15 * 60 * 1000,
-    limit: 100,
+    limit: globalLimit,
     standardHeaders: 'draft-8',
     legacyHeaders: false,
-    skip: () => process.env.NODE_ENV === 'test' || process.env.VITEST === 'true',
+    skip: (req) =>
+      req.method === 'OPTIONS' ||
+      process.env.NODE_ENV === 'test' ||
+      process.env.VITEST === 'true',
     handler: (_req, res) => {
       res.status(429).json({
         success: false,
@@ -85,6 +93,7 @@ export const createGlobalRateLimiter = (overrides?: Partial<RateLimitOptions>) =
     },
     ...overrides,
   });
+};
 
 export const globalRateLimiter = createGlobalRateLimiter();
 
@@ -98,6 +107,7 @@ export const createAuthRateLimiter = (overrides?: Partial<RateLimitOptions>) => 
     limit: strictLimit,
     standardHeaders: true,
     legacyHeaders: false,
+    skip: (req) => req.method === 'OPTIONS',
     handler: (_req, res) => {
       res.status(429).json({
         success: false,
