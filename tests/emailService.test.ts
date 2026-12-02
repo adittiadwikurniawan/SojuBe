@@ -32,6 +32,7 @@ vi.mock('resend', () => {
 });
 
 import {
+  EmailDeliveryError,
   sendAdminInviteEmail,
   sendPasswordResetEmail,
   sendVerificationEmail,
@@ -227,19 +228,23 @@ describe('emailService', () => {
       expect(result.messageId).toBe('msg_invite_003');
     });
 
-    it('throws a descriptive error when Resend SDK returns an error object', async () => {
+    it('throws a sanitized user-friendly error when Resend SDK returns an auth error', async () => {
       process.env.RESEND_API_KEY = 're_test_mock_key';
       sendMock.mockResolvedValue({
         data: null,
         error: { message: 'Invalid API key' },
       });
 
-      await expect(
-        sendVerificationEmail({
-          to: 'fail@soju.test',
-          token: 'tok-fail',
-        })
-      ).rejects.toThrow('Gagal mengirim email melalui Resend: Invalid API key');
+      const err = await sendVerificationEmail({
+        to: 'fail@soju.test',
+        token: 'tok-fail',
+      }).catch((e) => e);
+
+      expect(err).toBeInstanceOf(EmailDeliveryError);
+      expect(err.status).toBe(503);
+      expect(err.code).toBe('EMAIL_AUTH_FAILED');
+      expect(err.message).toContain('gangguan konfigurasi server');
+      expect(err.message).not.toContain('Invalid API key');
     });
   });
 
@@ -284,17 +289,42 @@ describe('emailService', () => {
       });
     });
 
-    it('throws descriptive error when SMTP sendMail fails', async () => {
+    it('throws a sanitized user-friendly error when SMTP credentials are rejected (535 BadCredentials)', async () => {
       process.env.GMAIL_USER = 'soju.demo@gmail.com';
       process.env.GMAIL_APP_PASSWORD = 'wrongpassword';
-      smtpSendMailMock.mockRejectedValue(new Error('Invalid login'));
+      smtpSendMailMock.mockRejectedValue(
+        new Error('Invalid login: 535-5.7.8 Username and Password not accepted. BadCredentials - gsmtp')
+      );
 
-      await expect(
-        sendVerificationEmail({
-          to: 'user@soju.test',
-          token: 'tok-smtp-fail',
-        })
-      ).rejects.toThrow('Gagal mengirim email melalui SMTP: Invalid login');
+      const err = await sendVerificationEmail({
+        to: 'user@soju.test',
+        token: 'tok-smtp-fail',
+      }).catch((e) => e);
+
+      expect(err).toBeInstanceOf(EmailDeliveryError);
+      expect(err.status).toBe(503);
+      expect(err.code).toBe('EMAIL_AUTH_FAILED');
+      expect(err.message).toContain('gangguan konfigurasi server');
+      expect(err.message).not.toContain('535');
+      expect(err.message).not.toContain('BadCredentials');
+      expect(err.message).not.toContain('gsmtp');
+    });
+
+    it('throws a connection-friendly error when SMTP server times out', async () => {
+      process.env.GMAIL_USER = 'soju.demo@gmail.com';
+      process.env.GMAIL_APP_PASSWORD = 'abcdefghijklmnop';
+      smtpSendMailMock.mockRejectedValue(new Error('ETIMEDOUT connection failed'));
+
+      const err = await sendVerificationEmail({
+        to: 'user@soju.test',
+        token: 'tok-smtp-timeout',
+      }).catch((e) => e);
+
+      expect(err).toBeInstanceOf(EmailDeliveryError);
+      expect(err.status).toBe(503);
+      expect(err.code).toBe('EMAIL_CONNECTION_FAILED');
+      expect(err.message).toContain('tidak dapat dijangkau');
+      expect(err.message).not.toContain('ETIMEDOUT');
     });
   });
 });

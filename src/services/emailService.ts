@@ -3,6 +3,73 @@ import { Resend } from 'resend';
 
 export type EmailDeliveryMode = 'smtp' | 'resend' | 'console';
 
+export type EmailDeliveryErrorCode =
+  | 'EMAIL_AUTH_FAILED'
+  | 'EMAIL_CONNECTION_FAILED'
+  | 'EMAIL_PROVIDER_ERROR';
+
+export class EmailDeliveryError extends Error {
+  public readonly status: number;
+  public readonly statusCode: number;
+  public readonly code: EmailDeliveryErrorCode;
+  public readonly technicalDetail: string;
+
+  constructor(
+    code: EmailDeliveryErrorCode,
+    message: string,
+    technicalDetail: string,
+    status = 503
+  ) {
+    super(message);
+    this.name = 'EmailDeliveryError';
+    this.code = code;
+    this.status = status;
+    this.statusCode = status;
+    this.technicalDetail = technicalDetail;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+const buildEmailDeliveryError = (
+  provider: 'smtp' | 'resend',
+  rawReason: string
+): EmailDeliveryError => {
+  const normalized = rawReason.toLowerCase();
+
+  if (
+    /535|eauth|badcredentials|invalid login|username and password not accepted|invalid api key|unauthorized|authentication failed|401/.test(
+      normalized
+    )
+  ) {
+    return new EmailDeliveryError(
+      'EMAIL_AUTH_FAILED',
+      'Layanan pengiriman email sedang mengalami gangguan konfigurasi server. Silakan hubungi admin SOJU atau coba beberapa saat lagi.',
+      `[${provider.toUpperCase()}] ${rawReason}`,
+      503
+    );
+  }
+
+  if (
+    /econnection|etimedout|enotfound|econnrefused|ehostunreach|timeout|socket|network/.test(
+      normalized
+    )
+  ) {
+    return new EmailDeliveryError(
+      'EMAIL_CONNECTION_FAILED',
+      'Server pengiriman email sedang tidak dapat dijangkau. Silakan periksa koneksi Anda dan coba beberapa saat lagi.',
+      `[${provider.toUpperCase()}] ${rawReason}`,
+      503
+    );
+  }
+
+  return new EmailDeliveryError(
+    'EMAIL_PROVIDER_ERROR',
+    'Gagal mengirim email saat ini. Silakan coba lagi dalam beberapa menit atau hubungi admin SOJU.',
+    `[${provider.toUpperCase()}] ${rawReason}`,
+    503
+  );
+};
+
 export interface EmailSendResult {
   delivered: boolean;
   mode: EmailDeliveryMode;
@@ -234,7 +301,11 @@ const dispatchEmail = async (payload: InternalEmailPayload): Promise<EmailSendRe
       };
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      throw new Error(`Gagal mengirim email melalui SMTP: ${reason}`);
+      const friendlyError = buildEmailDeliveryError('smtp', reason);
+      if (process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true') {
+        console.error('[EmailService][SMTP_ERROR]', friendlyError.code, friendlyError.technicalDetail);
+      }
+      throw friendlyError;
     }
   }
 
@@ -273,7 +344,11 @@ const dispatchEmail = async (payload: InternalEmailPayload): Promise<EmailSendRe
   });
 
   if (response.error) {
-    throw new Error(`Gagal mengirim email melalui Resend: ${response.error.message}`);
+    const friendlyError = buildEmailDeliveryError('resend', response.error.message || 'Unknown error');
+    if (process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true') {
+      console.error('[EmailService][RESEND_ERROR]', friendlyError.code, friendlyError.technicalDetail);
+    }
+    throw friendlyError;
   }
 
   return {
