@@ -24,33 +24,41 @@ async function main() {
   const jenisBawaan = [
     {
       kode: 'DO1',
-      namaTransaksi: 'Pendapatan Frozen',
+      namaTransaksi: 'Penjualan Frozen Food',
       arah: 'PEMASUKAN' as const,
-      jenisAkun: 'Pendapatan FROZEN',
+      jenisAkun: 'Penjualan Frozen Food',
+      aktif: true,
     },
     {
       kode: 'DO2',
-      namaTransaksi: 'Pendapatan Siap Saji',
+      namaTransaksi: 'Penjualan Siap Saji (Arsip)',
       arah: 'PEMASUKAN' as const,
-      jenisAkun: 'Pendapatan PESANAN',
+      jenisAkun: 'Arsip Siap Saji',
+      aktif: false,
     },
     {
       kode: 'MT1',
-      namaTransaksi: 'Pembayaran Cicilan Hutang',
+      namaTransaksi: 'Cicilan & Utang Usaha',
       arah: 'PENGELUARAN' as const,
-      jenisAkun: 'Hutang Usaha',
+      jenisAkun: 'Utang Usaha',
+      aktif: true,
     },
   ];
 
   for (const j of jenisBawaan) {
     await prisma.jenisTransaksi.upsert({
       where: { kode: j.kode },
-      update: {},
+      update: {
+        namaTransaksi: j.namaTransaksi,
+        jenisAkun: j.jenisAkun,
+        aktif: j.aktif,
+      },
       create: {
         kode: j.kode,
         namaTransaksi: j.namaTransaksi,
         arah: j.arah,
         jenisAkun: j.jenisAkun,
+        aktif: j.aktif,
         isBawaan: true,
         dibuatOleh: adminUser.id,
       },

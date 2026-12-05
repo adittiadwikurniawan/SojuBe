@@ -992,7 +992,7 @@ function buildFallbackJenisName(detected: DetectedWriteIntent): string {
     case 'PEMBELIAN':
       return 'Pembelian Bahan Baku';
     case 'PESANAN':
-      return 'Pendapatan Siap Saji';
+      return 'Penjualan Frozen Food';
     case 'TRANSAKSI':
     default:
       return detected.arah === 'PENGELUARAN' ? 'Pengeluaran Operasional' : 'Pemasukan Operasional';

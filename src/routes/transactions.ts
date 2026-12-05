@@ -4,21 +4,11 @@ import { successResponse, errorResponse } from '../utils/response';
 import prisma from '../utils/database';
 import { logManualAction } from '../services/auditLogService';
 import { AksiLog, SumberInput } from '@prisma/client';
+import { generateReadableTransactionCode } from '../utils/transactionCode';
 
 const router = Router();
 
 router.use(authenticate, authorizeRoles('ADMIN', 'SUPER_ADMIN'));
-
-// Generate kode transaksi yang atomic & aman untuk concurrent request
-async function generateKodeTransaksi(tx: any, prefixKode: string): Promise<string> {
-  const rows: Array<{ maxNum: number | null }> = await tx.$queryRaw`
-    SELECT MAX(CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(kode, '-', 1), ${prefixKode}, -1) AS UNSIGNED)) as maxNum
-    FROM transaksi
-    WHERE kode LIKE ${prefixKode + '%'}
-  `;
-  const next = (Number(rows[0]?.maxNum) || 0) + 1;
-  return `${prefixKode}${String(next).padStart(3, '0')}-${Date.now().toString().slice(-5)}`;
-}
 
 interface CreateEntriParams {
   jenisTransaksiId: number;
@@ -44,7 +34,7 @@ export async function createEntriTransaksi(params: CreateEntriParams) {
   }
 
   return prisma.$transaction(async (tx) => {
-    const kode = await generateKodeTransaksi(tx, jenisTrx.kode);
+    const kode = await generateReadableTransactionCode(tx, jenisTrx.arah, params.tanggal);
 
     const entri = await tx.transaksi.create({
       data: {
@@ -71,13 +61,17 @@ export async function createEntriTransaksi(params: CreateEntriParams) {
 // GET /transactions
 router.get('/', async (req: AuthRequest, res: Response, next) => {
   try {
-    const { business_unit, unit_bisnis, jenis_transaksi_id, transaction_type_id, tanggal_mulai, tanggal_selesai, search, page = '1', limit = '50' } = req.query;
+    const { business_unit, unit_bisnis, jenis_transaksi_id, transaction_type_id, arah, tanggal_mulai, tanggal_selesai, search, page = '1', limit = '50' } = req.query;
 
     const where: any = {};
     const finalUnit = unit_bisnis || business_unit;
     if (finalUnit) where.unitBisnis = finalUnit as string;
     const jTrxId = jenis_transaksi_id || transaction_type_id;
     if (jTrxId) where.jenisTransaksiId = parseInt(String(jTrxId));
+    const normalizedArah = typeof arah === 'string' ? arah.trim().toUpperCase() : '';
+    if (normalizedArah === 'PEMASUKAN' || normalizedArah === 'PENGELUARAN') {
+      where.jenisTransaksi = { arah: normalizedArah };
+    }
     if (tanggal_mulai || tanggal_selesai) {
       where.tanggal = {};
       if (tanggal_mulai) where.tanggal.gte = new Date(tanggal_mulai as string);
