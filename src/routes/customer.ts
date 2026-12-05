@@ -20,7 +20,10 @@ import {
   createSnapTransaction,
   fetchMidtransTransactionStatus,
   getMidtransCallbackFinishUrl,
+  getMidtransClientKey,
   getMidtransMobileCallbackFinishUrl,
+  isMidtransMockMode,
+  isMidtransProduction,
   MidtransServiceError,
 } from '../services/midtransService';
 import {
@@ -366,11 +369,29 @@ router.get('/pesanan/:id', async (req: CustomerRequest, res: Response, next) => 
   } catch (error) { next(error); }
 });
 
+// GET /api/customer/payment-config
+// Konfigurasi publik Midtrans Snap Client (aman dikirim ke browser/mobile untuk popup Snap.js & link Simulator Sandbox).
+router.get('/payment-config', (_req: CustomerRequest, res: Response) => {
+  const isProd = isMidtransProduction();
+  res.json(
+    successResponse({
+      clientKey: getMidtransClientKey(),
+      isProduction: isProd,
+      mockMode: isMidtransMockMode(),
+      snapScriptUrl: isProd
+        ? 'https://app.midtrans.com/snap/snap.js'
+        : 'https://app.sandbox.midtrans.com/snap/snap.js',
+      simulatorUrl: isProd ? null : 'https://simulator.sandbox.midtrans.com/',
+    })
+  );
+});
+
 // POST /api/customer/pesanan/:id/sync-payment
 // Sinkronisasi aktif status pembayaran langsung ke Midtrans Status API (solusi webhook tertunda / lokal).
 router.post('/pesanan/:id/sync-payment', async (req: CustomerRequest, res: Response, next) => {
   try {
     const id = Number(req.params.id);
+    const silent = req.query.silent === 'true';
     if (!Number.isInteger(id) || id <= 0) {
       throw errorResponse('ID pesanan tidak valid', 400);
     }
@@ -386,7 +407,21 @@ router.post('/pesanan/:id/sync-payment', async (req: CustomerRequest, res: Respo
     }
 
     const orderKey = existing.midtransOrderId || existing.kode;
-    const remoteStatus = await fetchMidtransTransactionStatus(orderKey);
+    let remoteStatus;
+    try {
+      remoteStatus = await fetchMidtransTransactionStatus(orderKey);
+    } catch (err) {
+      if (silent && err instanceof MidtransServiceError && err.status === 404) {
+        res.json(
+          successResponse(
+            existing,
+            'Menunggu pemilihan metode & penyelesaian pembayaran di Midtrans.'
+          )
+        );
+        return;
+      }
+      throw err;
+    }
 
     await applyMidtransPaymentUpdate({
       orderId: orderKey,
