@@ -23,6 +23,7 @@ import {
 import {
   CustomerAuthServiceError,
   loginCustomer,
+  requestCustomerPasswordReset,
 } from '../services/customerAuthService';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { successResponse, errorResponse } from '../utils/response';
@@ -204,6 +205,52 @@ router.post('/logout', async (req: Request, res: Response, next) => {
     res.status(200).json(successResponse(null, 'Berhasil keluar dan sesi telah dicabut'));
   } catch (error) {
     clearAdminAuthCookies(res);
+    next(mapServiceError(error));
+  }
+});
+
+// POST /auth/unified-forgot-password (deteksi otomatis akun pengelola maupun pelanggan)
+router.post('/unified-forgot-password', async (req: Request, res: Response, next) => {
+  try {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+
+    if (!email || !EMAIL_REGEX.test(email)) {
+      throw errorResponse('Format email tidak valid', 400);
+    }
+
+    const staff = await prisma.pengguna.findUnique({
+      where: { email },
+      select: { id: true, aktif: true },
+    });
+
+    if (staff && staff.aktif) {
+      const result = await requestPasswordReset(email);
+      res.status(200).json(successResponse(null, result.message));
+      return;
+    }
+
+    const customer = await prisma.pelanggan.findUnique({
+      where: { email },
+      select: { id: true, aktif: true },
+    });
+
+    if (customer && customer.aktif) {
+      const result = await requestCustomerPasswordReset(email);
+      res.status(200).json(successResponse(null, result.message));
+      return;
+    }
+
+    res.status(200).json(
+      successResponse(
+        null,
+        'Jika email terdaftar dan aktif, tautan reset password telah dikirim ke email Anda.'
+      )
+    );
+  } catch (error) {
+    if (error instanceof CustomerAuthServiceError) {
+      next(errorResponse(error.message, error.status));
+      return;
+    }
     next(mapServiceError(error));
   }
 });

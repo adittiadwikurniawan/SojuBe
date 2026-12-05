@@ -424,6 +424,19 @@ describe('Auth & Role-Boundary Gating Integration (TASK-009)', () => {
       });
       expect(wrongPassRes.status).toBe(401);
     });
+
+    it('POST /api/v1/auth/unified-forgot-password validates email and returns generic 200 without enumeration', async () => {
+      const invalidRes = await request(app)
+        .post('/api/v1/auth/unified-forgot-password')
+        .send({ email: 'bukan-email' });
+      expect(invalidRes.status).toBe(400);
+
+      const unknownRes = await request(app)
+        .post('/api/v1/auth/unified-forgot-password')
+        .send({ email: 'tidakada@soju.test' });
+      expect(unknownRes.status).toBe(200);
+      expect(unknownRes.body.success).toBe(true);
+    });
   });
 
   describe('Cross-token isolation between /api/v1/* and /api/customer/*', () => {

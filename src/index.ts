@@ -74,6 +74,7 @@ app.use(express.urlencoded({ extended: true }));
 // 6. Rate limiting ketat untuk endpoint sensitif (Auth & AI)
 app.use('/api/v1/auth/login', authRateLimiter);
 app.use('/api/v1/auth/unified-login', authRateLimiter);
+app.use('/api/v1/auth/unified-forgot-password', authRateLimiter);
 app.use('/api/v1/auth/forgot-password', authRateLimiter);
 app.use('/api/v1/auth/reset-password', authRateLimiter);
 app.use('/api/customer/auth', authRateLimiter);
