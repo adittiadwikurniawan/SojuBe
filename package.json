@@ -14,8 +14,9 @@
     "prisma:seed-cms": "tsx prisma/seed-cms.ts",
     "prisma:seed-ai": "tsx prisma/seed-ai.ts",
     "prisma:sync-labels": "tsx prisma/sync-friendly-labels.ts",
+    "prisma:sync-variants": "tsx prisma/migrate-v3-variants.ts",
     "prisma:set-super-admin": "tsx prisma/set-super-admin.ts",
-    "db:bootstrap:prod": "prisma migrate deploy && tsx prisma/seed.ts && tsx prisma/sync-friendly-labels.ts && tsx prisma/seed-ai.ts"
+    "db:bootstrap:prod": "prisma migrate deploy && tsx prisma/seed.ts && tsx prisma/sync-friendly-labels.ts && tsx prisma/migrate-v3-variants.ts && tsx prisma/seed-ai.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1175.0",

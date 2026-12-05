@@ -102,6 +102,18 @@ enum AiRoutePath {
   REFUSAL
 }
 
+enum TipeAturanHarga {
+  PROMO_PUBLIK
+  FLASH_SALE
+  GROSIR
+  MEMBER
+}
+
+enum TipePotongan {
+  NOMINAL
+  PERSEN
+}
+
 model Pengguna {
   id                Int           @id @default(autoincrement())
   nama              String        @db.VarChar(100)
@@ -127,6 +139,8 @@ model Pengguna {
   aiConversations     AiConversation[]
   notifikasi          Notifikasi[]
   pushSubscriptions   PushSubscription[]
+  aturanHarga         AturanHarga[]
+  voucher             Voucher[]
 
   @@map("pengguna")
   @@index([aktif, peran])
@@ -189,6 +203,8 @@ model Produk {
   dibuatPada    DateTime @default(now()) @map("dibuat_pada") @db.DateTime(0)
 
   itemPesananPelanggan ItemPesananPelanggan[]
+  varianList           ProdukVarian[]
+  aturanHarga          AturanHarga[]
 
   @@map("produk")
 }
@@ -216,6 +232,7 @@ model Pelanggan {
   refreshSessions     RefreshSession[]
   notifikasi          Notifikasi[]
   pushSubscriptions   PushSubscription[]
+  voucherPakai        VoucherPakai[]
 
   @@map("pelanggan")
   @@index([aktif, terakhirMasukPada])
@@ -262,8 +279,9 @@ model PesananPelanggan {
   dibuatPada       DateTime               @default(now()) @map("dibuat_pada") @db.DateTime(0)
   diubahPada       DateTime               @updatedAt @map("diubah_pada") @db.DateTime(0)
 
-  pelanggan Pelanggan             @relation(fields: [pelangganId], references: [id], onDelete: Restrict)
-  item      ItemPesananPelanggan[]
+  pelanggan    Pelanggan              @relation(fields: [pelangganId], references: [id], onDelete: Restrict)
+  item         ItemPesananPelanggan[]
+  voucherPakai VoucherPakai[]
 
   @@index([pelangganId, dibuatPada])
   @@index([status, dibuatPada])
@@ -563,6 +581,108 @@ model PushSubscription {
   @@index([targetType, penggunaId])
   @@index([targetType, pelangganId])
   @@index([endpoint(length: 191)])
+}
+
+/// Varian produk frozen food v3.0 (harga normal, batas harga minimum, dan stok freezer).
+model ProdukVarian {
+  id           Int       @id @default(autoincrement())
+  produkId     Int       @map("produk_id")
+  namaVarian   String    @map("nama_varian") @db.VarChar(100)
+  sku          String?   @unique @db.VarChar(40)
+  harga        Decimal   @db.Decimal(15, 2)
+  hargaMinimum Decimal   @map("harga_minimum") @db.Decimal(15, 2)
+  stok         Int       @default(0)
+  stokMinimum  Int       @default(5) @map("stok_minimum")
+  beratGram    Int?      @map("berat_gram")
+  expiredPada  DateTime? @map("expired_pada") @db.DateTime(0)
+  aktif        Boolean   @default(true)
+  dibuatPada   DateTime  @default(now()) @map("dibuat_pada") @db.DateTime(0)
+  diubahPada   DateTime  @updatedAt @map("diubah_pada") @db.DateTime(0)
+
+  produk      Produk        @relation(fields: [produkId], references: [id], onDelete: Cascade)
+  aturanHarga AturanHarga[]
+
+  @@unique([produkId, namaVarian])
+  @@index([produkId, aktif])
+  @@index([stok, stokMinimum])
+  @@map("produk_varian")
+}
+
+/// Aturan harga & promo ala Shopee Seller (Promo Publik, Flash Sale, Grosir, Diskon Member).
+model AturanHarga {
+  id             Int             @id @default(autoincrement())
+  nama           String          @db.VarChar(150)
+  tipe           TipeAturanHarga
+  tipePotongan   TipePotongan    @map("tipe_potongan")
+  nilai          Decimal         @db.Decimal(15, 2)
+  minQty         Int             @default(1) @map("min_qty")
+  produkId       Int?            @map("produk_id")
+  produkVarianId Int?            @map("produk_varian_id")
+  berlakuMulai   DateTime        @map("berlaku_mulai") @db.DateTime(0)
+  berlakuSampai  DateTime        @map("berlaku_sampai") @db.DateTime(0)
+  kuotaTotal     Int?            @map("kuota_total")
+  terpakai       Int             @default(0)
+  limitPerUser   Int?            @map("limit_per_user")
+  prioritas      Int             @default(10)
+  bolehDigabung  Boolean         @default(false) @map("boleh_digabung")
+  aktif          Boolean         @default(true)
+  dibuatOleh     Int?            @map("dibuat_oleh")
+  dibuatPada     DateTime        @default(now()) @map("dibuat_pada") @db.DateTime(0)
+  diubahPada     DateTime        @updatedAt @map("diubah_pada") @db.DateTime(0)
+
+  produk       Produk?       @relation(fields: [produkId], references: [id], onDelete: Cascade)
+  produkVarian ProdukVarian? @relation(fields: [produkVarianId], references: [id], onDelete: Cascade)
+  pengguna     Pengguna?     @relation(fields: [dibuatOleh], references: [id], onDelete: SetNull)
+
+  @@index([aktif, tipe, berlakuMulai, berlakuSampai])
+  @@index([produkId])
+  @@index([produkVarianId])
+  @@map("aturan_harga")
+}
+
+/// Voucher diskon toko berbasis kode (Shopee Seller style).
+model Voucher {
+  id            Int          @id @default(autoincrement())
+  kode          String       @unique @db.VarChar(40)
+  nama          String       @db.VarChar(150)
+  tipePotongan  TipePotongan @map("tipe_potongan")
+  nilai         Decimal      @db.Decimal(15, 2)
+  minBelanja    Decimal      @default(0) @map("min_belanja") @db.Decimal(15, 2)
+  maksPotongan  Decimal?     @map("maks_potongan") @db.Decimal(15, 2)
+  berlakuMulai  DateTime     @map("berlaku_mulai") @db.DateTime(0)
+  berlakuSampai DateTime     @map("berlaku_sampai") @db.DateTime(0)
+  kuotaTotal    Int?         @map("kuota_total")
+  terpakai      Int          @default(0)
+  limitPerUser  Int          @default(1) @map("limit_per_user")
+  bolehDigabung Boolean      @default(false) @map("boleh_digabung")
+  aktif         Boolean      @default(true)
+  dibuatOleh    Int?         @map("dibuat_oleh")
+  dibuatPada    DateTime     @default(now()) @map("dibuat_pada") @db.DateTime(0)
+  diubahPada    DateTime     @updatedAt @map("diubah_pada") @db.DateTime(0)
+
+  pengguna Pengguna?      @relation(fields: [dibuatOleh], references: [id], onDelete: SetNull)
+  pakai    VoucherPakai[]
+
+  @@index([aktif, berlakuMulai, berlakuSampai])
+  @@map("voucher")
+}
+
+/// Jejak pemakaian voucher per pelanggan untuk menjaga kuota & limit per pembeli.
+model VoucherPakai {
+  id          Int      @id @default(autoincrement())
+  voucherId   Int      @map("voucher_id")
+  pelangganId Int      @map("pelanggan_id")
+  pesananId   Int?     @map("pesanan_id")
+  potongan    Decimal  @db.Decimal(15, 2)
+  dipakaiPada DateTime @default(now()) @map("dipakai_pada") @db.DateTime(0)
+
+  voucher   Voucher           @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+  pelanggan Pelanggan         @relation(fields: [pelangganId], references: [id], onDelete: Cascade)
+  pesanan   PesananPelanggan? @relation(fields: [pesananId], references: [id], onDelete: SetNull)
+
+  @@index([voucherId, pelangganId])
+  @@index([pesananId])
+  @@map("voucher_pakai")
 }
 
 

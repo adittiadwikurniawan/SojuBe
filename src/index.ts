@@ -29,6 +29,8 @@ import customerOrdersAdminRoutes from './routes/customerOrdersAdmin';
 import customersAdminRoutes from './routes/customersAdmin';
 import customerCampaignsAdminRoutes from './routes/customerCampaignsAdmin';
 import midtransWebhookRoutes from './routes/midtransWebhook';
+import promoRoutes, { publicPromoRoutes } from './routes/promos';
+import posRoutes from './routes/pos';
 import {
   adminNotificationRoutes,
   customerNotificationRoutes,
@@ -96,6 +98,8 @@ app.use('/api/v1/customer-orders', customerOrdersAdminRoutes);
 app.use('/api/v1/customers', customersAdminRoutes);
 app.use('/api/v1/customer-campaigns', customerCampaignsAdminRoutes);
 app.use('/api/v1/notifications', adminNotificationRoutes);
+app.use('/api/v1/promos', promoRoutes);
+app.use('/api/v1/pos', posRoutes);
 app.use('/api/v1/ai', aiRoutes);
 
 // Akun, keranjang, dan pesanan customer terpisah dari API admin.
@@ -105,6 +109,7 @@ app.use('/api/customer', customerRoutes);
 // Public endpoints (untuk customer page tanpa auth)
 app.use('/api/public/cms', cmsPublicRoutes);
 app.use('/api/public/products', productsPublicRoutes);
+app.use('/api/public/promos', publicPromoRoutes);
 
 // Webhook Midtrans Snap (autentikasi via SHA-512 signature_key)
 app.use('/api/webhooks/midtrans', midtransWebhookRoutes);
