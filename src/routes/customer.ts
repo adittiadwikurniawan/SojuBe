@@ -19,6 +19,8 @@ import {
   applyMidtransPaymentUpdate,
   createSnapTransaction,
   fetchMidtransTransactionStatus,
+  getMidtransCallbackFinishUrl,
+  getMidtransMobileCallbackFinishUrl,
   MidtransServiceError,
 } from '../services/midtransService';
 import {
@@ -33,6 +35,7 @@ import {
   getCustomerRefreshTokenFromRequest,
   setCustomerAuthCookies,
 } from '../utils/authCookies';
+import { notifyAllStaff, notifyCustomer } from '../services/notificationService';
 
 const router = Router();
 
@@ -438,10 +441,19 @@ router.post('/checkout', async (req: CustomerRequest, res: Response, next) => {
 
     const total = items.reduce((sum, item) => sum.add(item.product.hargaDefault.mul(item.jumlah)), new Prisma.Decimal(0));
     const kode = `PSN-${Date.now()}-${String(randomInt(0, 1_000_000)).padStart(6, '0')}`;
+    const clientSource =
+      typeof req.body?.clientSource === 'string' && req.body.clientSource.trim().toLowerCase() === 'mobile'
+        ? 'mobile'
+        : 'web';
+    const callbackFinishUrl =
+      clientSource === 'mobile'
+        ? getMidtransMobileCallbackFinishUrl()
+        : getMidtransCallbackFinishUrl();
 
     const snap = await createSnapTransaction({
       orderId: kode,
       grossAmount: Number(total),
+      callbackFinishUrl,
       customer: {
         firstName: namaPenerima,
         email: customer.email,
@@ -487,6 +499,23 @@ router.post('/checkout', async (req: CustomerRequest, res: Response, next) => {
       await tx.pelanggan.update({ where: { id: customer.id }, data: { keranjang: [] } });
       return created;
     });
+
+    const formattedTotal = `Rp ${Number(total).toLocaleString('id-ID')}`;
+    void notifyAllStaff({
+      tipe: 'PESANAN_BARU',
+      judul: `Pesanan Baru #${pesanan.kode}`,
+      pesan: `${namaPenerima} membuat pesanan senilai ${formattedTotal}. Menunggu pembayaran & konfirmasi.`,
+      actionUrl: `/dashboard/orders?kode=${encodeURIComponent(pesanan.kode)}`,
+      meta: { pesananId: pesanan.id, kode: pesanan.kode, total: Number(total) },
+    });
+    void notifyCustomer(customer.id, {
+      tipe: 'PESANAN_DIBUAT',
+      judul: `Pesanan #${pesanan.kode} Dibuat`,
+      pesan: `Total ${formattedTotal}. Selesaikan pembayaran melalui Midtrans agar pesanan segera dikonfirmasi dapur.`,
+      actionUrl: `/dashboard-customer/pesanan?kode=${encodeURIComponent(pesanan.kode)}`,
+      meta: { pesananId: pesanan.id, kode: pesanan.kode, total: Number(total) },
+    });
+
     res.status(201).json(successResponse(pesanan, 'Pesanan berhasil dibuat, silakan selesaikan pembayaran via Midtrans'));
   } catch (error) { next(error); }
 });

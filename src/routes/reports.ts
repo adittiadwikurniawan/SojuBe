@@ -16,7 +16,7 @@ router.use(authenticate, authorizeRoles('ADMIN', 'SUPER_ADMIN'));
 // (bukan dihapus) supaya frontend lama tidak 404 keras, tapi selalu
 // menjawab "tidak tersedia" - JANGAN mengembalikan angka yang terlihat
 // benar padahal sebenarnya kosong/salah.
-router.get('/neraca', async (req: AuthRequest, res: Response, next) => {
+router.get('/neraca', authorizeRoles('SUPER_ADMIN'), async (req: AuthRequest, res: Response, next) => {
   try {
     throw errorResponse(
       'Neraca otomatis tidak tersedia - Debit/Kredit sekarang teks bebas (bukan akun yang divalidasi), ' +
@@ -32,7 +32,7 @@ router.get('/neraca', async (req: AuthRequest, res: Response, next) => {
 // Dihitung LANGSUNG dari Transaksi + JenisTransaksi.arah (bukan dari
 // jurnal lagi) - ini yang tetap dalam scope karena cuma butuh nominal
 // + arah (Pemasukan/Pengeluaran), tidak butuh Debit/Kredit sama sekali.
-router.get('/laba-rugi', async (req: AuthRequest, res: Response, next) => {
+router.get('/laba-rugi', authorizeRoles('SUPER_ADMIN'), async (req: AuthRequest, res: Response, next) => {
   try {
     const { tanggal_mulai, tanggal_selesai, business_unit, unit_bisnis } = req.query;
 
@@ -88,7 +88,7 @@ router.get('/laba-rugi', async (req: AuthRequest, res: Response, next) => {
 // GET /reports/perubahan-modal
 // DINONAKTIFKAN dengan alasan sama seperti Neraca (butuh akun MODAL yang
 // tervalidasi, sudah tidak ada sejak Debit/Kredit jadi teks bebas).
-router.get('/perubahan-modal', async (req: AuthRequest, res: Response, next) => {
+router.get('/perubahan-modal', authorizeRoles('SUPER_ADMIN'), async (req: AuthRequest, res: Response, next) => {
   try {
     throw errorResponse(
       'Laporan perubahan modal tidak tersedia - bergantung pada akun yang divalidasi (Neraca), ' +

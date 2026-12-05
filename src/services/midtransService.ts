@@ -7,6 +7,8 @@ import {
   SumberInput,
 } from '@prisma/client';
 import prisma from '../utils/database';
+import { generateReadableTransactionCode } from '../utils/transactionCode';
+import { notifyAllStaff, notifyCustomer } from './notificationService';
 
 const MIDTRANS_SANDBOX_SNAP_URL = 'https://app.sandbox.midtrans.com/snap/v1/transactions';
 const MIDTRANS_PRODUCTION_SNAP_URL = 'https://app.midtrans.com/snap/v1/transactions';
@@ -42,6 +44,7 @@ export interface CreateSnapTransactionParams {
   items: SnapItemDetail[];
   expiryMinutes?: number;
   enabledPayments?: string[];
+  callbackFinishUrl?: string;
 }
 
 export interface SnapTransactionResult {
@@ -97,6 +100,14 @@ export const getMidtransCallbackFinishUrl = (): string | undefined => {
   const webAppUrl = (process.env.WEB_APP_URL || '').trim().replace(/\/+$/, '');
   if (!webAppUrl || !/^https?:\/\//i.test(webAppUrl)) return undefined;
   return `${webAppUrl}/dashboard-customer/pesanan`;
+};
+
+export const getMidtransMobileCallbackFinishUrl = (): string | undefined => {
+  const explicit = (process.env.MIDTRANS_MOBILE_FINISH_URL || '').trim();
+  if (explicit) return explicit;
+  const webAppUrl = (process.env.WEB_APP_URL || '').trim().replace(/\/+$/, '');
+  if (!webAppUrl || !/^https?:\/\//i.test(webAppUrl)) return undefined;
+  return `${webAppUrl}/payment/return`;
 };
 
 export const assertMidtransKeyMatchesEnvironment = (serverKey = getMidtransServerKey()): void => {
@@ -199,7 +210,7 @@ export const createSnapTransaction = async (
   assertMidtransKeyMatchesEnvironment(serverKey);
 
   const authHeader = `Basic ${Buffer.from(`${serverKey}:`).toString('base64')}`;
-  const finishUrl = getMidtransCallbackFinishUrl();
+  const finishUrl = params.callbackFinishUrl?.trim() || getMidtransCallbackFinishUrl();
   const enabledPayments = params.enabledPayments ?? getMidtransEnabledPayments();
   const notificationOverrideUrl = (process.env.MIDTRANS_NOTIFICATION_URL || '').trim();
 
@@ -423,13 +434,12 @@ export const applyMidtransPaymentUpdate = async (params: {
   const sourceLabel = params.sourceLabel || 'Webhook Midtrans';
 
   const updatedOrder = await prisma.$transaction(async (tx) => {
+    // Saat Midtrans lunas (PAID), status pesanan tetap MENUNGGU_KONFIRMASI agar dapur/admin
+    // mengonfirmasi pesanan secara manual sebelum mulai diproses.
     const nextOrderStatus: StatusPesananPelanggan =
-      mappedPaymentStatus === StatusPembayaran.PAID &&
+      (mappedPaymentStatus === StatusPembayaran.EXPIRED ||
+        mappedPaymentStatus === StatusPembayaran.FAILED) &&
       order.status === StatusPesananPelanggan.MENUNGGU_KONFIRMASI
-        ? StatusPesananPelanggan.DIPROSES
-        : (mappedPaymentStatus === StatusPembayaran.EXPIRED ||
-            mappedPaymentStatus === StatusPembayaran.FAILED) &&
-          order.status === StatusPesananPelanggan.MENUNGGU_KONFIRMASI
         ? StatusPesananPelanggan.DIBATALKAN
         : order.status;
 
@@ -456,7 +466,7 @@ export const applyMidtransPaymentUpdate = async (params: {
       ]);
 
       if (jenisPemasukan && systemActor) {
-        const txKode = `${jenisPemasukan.kode}MT-${String(Date.now()).slice(-6)}`;
+        const txKode = await generateReadableTransactionCode(tx, 'PEMASUKAN', now, order.kode);
         const createdTx = await tx.transaksi.create({
           data: {
             kode: txKode,
@@ -502,6 +512,26 @@ export const applyMidtransPaymentUpdate = async (params: {
 
     return updated;
   });
+
+  if (mappedPaymentStatus === StatusPembayaran.PAID) {
+    const formattedTotal = `Rp ${Number(order.total).toLocaleString('id-ID')}`;
+    void notifyAllStaff({
+      tipe: 'PEMBAYARAN_LUNAS',
+      judul: `Pembayaran Lunas #${order.kode}`,
+      pesan: `Pembayaran ${formattedTotal} dari ${order.namaPenerima} (${paymentType}) telah masuk. Silakan konfirmasi pesanan.`,
+      actionUrl: `/dashboard/orders?kode=${encodeURIComponent(order.kode)}`,
+      meta: { pesananId: order.id, kode: order.kode, paymentMethod: paymentType },
+    });
+    if (order.pelangganId) {
+      void notifyCustomer(order.pelangganId, {
+        tipe: 'PEMBAYARAN_LUNAS',
+        judul: `Pembayaran Lunas #${order.kode}`,
+        pesan: `Pembayaran ${formattedTotal} berhasil diterima. Pesanan Anda sedang menunggu konfirmasi dapur SOJU.`,
+        actionUrl: `/dashboard-customer/pesanan?kode=${encodeURIComponent(order.kode)}`,
+        meta: { pesananId: order.id, kode: order.kode, paymentMethod: paymentType },
+      });
+    }
+  }
 
   return {
     orderId: updatedOrder.kode,

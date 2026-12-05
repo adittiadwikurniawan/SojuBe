@@ -30,6 +30,10 @@ import customersAdminRoutes from './routes/customersAdmin';
 import customerCampaignsAdminRoutes from './routes/customerCampaignsAdmin';
 import midtransWebhookRoutes from './routes/midtransWebhook';
 import {
+  adminNotificationRoutes,
+  customerNotificationRoutes,
+} from './routes/notifications';
+import {
   getMidtransServerKey,
   isMidtransMockMode,
   isMidtransProduction,
@@ -69,6 +73,7 @@ app.use(express.urlencoded({ extended: true }));
 
 // 6. Rate limiting ketat untuk endpoint sensitif (Auth & AI)
 app.use('/api/v1/auth/login', authRateLimiter);
+app.use('/api/v1/auth/unified-login', authRateLimiter);
 app.use('/api/v1/auth/forgot-password', authRateLimiter);
 app.use('/api/v1/auth/reset-password', authRateLimiter);
 app.use('/api/customer/auth', authRateLimiter);
@@ -89,9 +94,11 @@ app.use('/api/v1/users', usersRoutes);
 app.use('/api/v1/customer-orders', customerOrdersAdminRoutes);
 app.use('/api/v1/customers', customersAdminRoutes);
 app.use('/api/v1/customer-campaigns', customerCampaignsAdminRoutes);
+app.use('/api/v1/notifications', adminNotificationRoutes);
 app.use('/api/v1/ai', aiRoutes);
 
 // Akun, keranjang, dan pesanan customer terpisah dari API admin.
+app.use('/api/customer/notifications', customerNotificationRoutes);
 app.use('/api/customer', customerRoutes);
 
 // Public endpoints (untuk customer page tanpa auth)

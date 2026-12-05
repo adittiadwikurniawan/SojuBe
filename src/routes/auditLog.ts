@@ -6,7 +6,7 @@ import { SumberInput } from '@prisma/client';
 
 const router = Router();
 
-router.use(authenticate, authorizeRoles('ADMIN', 'SUPER_ADMIN'));
+router.use(authenticate, authorizeRoles('SUPER_ADMIN'));
 
 // GET /audit-log
 router.get('/', async (req: AuthRequest, res: Response, next) => {

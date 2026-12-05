@@ -21,12 +21,15 @@ interface MockPelanggan {
   id: number;
   nama: string;
   email: string;
-  telepon: string | null;
-  alamat: string | null;
+  noTelepon: string;
+  alamat: string;
   passwordHash: string;
   aktif: boolean;
   promosiDiizinkan: boolean;
+  promosiDisetujuiPada: Date | null;
+  promosiBerhentiPada: Date | null;
   emailTerverifikasiPada: Date | null;
+  terakhirMasukPada: Date | null;
   dibuatPada: Date;
 }
 
@@ -79,6 +82,12 @@ const { users, customers, resetStore, mockPrisma } = vi.hoisted(() => {
       }),
       findMany: vi.fn(async () => []),
       count: vi.fn(async () => customers.length),
+      update: vi.fn(async ({ where, data }: any) => {
+        const found = customers.find((c) => c.id === where.id);
+        if (!found) throw new Error('Pelanggan tidak ditemukan');
+        Object.assign(found, data);
+        return { ...found };
+      }),
     },
     produk: {
       findMany: vi.fn(async () => [
@@ -87,8 +96,8 @@ const { users, customers, resetStore, mockPrisma } = vi.hoisted(() => {
           kode: 'PRD-001',
           namaBarang: 'Soju Original',
           varian: '360ml',
-          satuan: 'botol',
-          harga: 75000,
+          satuan: 'pack',
+          hargaDefault: 75000,
           gambar: null,
           gambarUrl: null,
           gambarMime: null,
@@ -98,6 +107,37 @@ const { users, customers, resetStore, mockPrisma } = vi.hoisted(() => {
           dibuatPada: new Date('2026-01-01T00:00:00Z'),
         },
       ]),
+      findUnique: vi.fn(async ({ where }: any) => {
+        if (where.id !== 1) return null;
+        return {
+          id: 1,
+          kode: 'PRD-001',
+          namaBarang: 'Soju Original',
+          varian: '360ml',
+          satuan: 'pack',
+          hargaDefault: 75000,
+          gambar: null,
+          gambarUrl: null,
+          gambarNama: null,
+          deskripsi: 'Produk uji',
+          aktif: true,
+          dibuatPada: new Date('2026-01-01T00:00:00Z'),
+        };
+      }),
+      update: vi.fn(async ({ where, data }: any) => ({
+        id: where.id,
+        kode: 'PRD-001',
+        namaBarang: data.namaBarang ?? 'Soju Original',
+        varian: data.varian ?? '360ml',
+        satuan: data.satuan ?? 'pack',
+        hargaDefault: data.hargaDefault ?? 75000,
+        gambar: null,
+        gambarUrl: null,
+        gambarNama: null,
+        deskripsi: data.deskripsi ?? 'Produk uji',
+        aktif: data.aktif ?? true,
+        dibuatPada: new Date('2026-01-01T00:00:00Z'),
+      })),
     },
     jenisTransaksi: {
       findMany: vi.fn(async () => [
@@ -109,6 +149,7 @@ const { users, customers, resetStore, mockPrisma } = vi.hoisted(() => {
       aggregate: vi.fn(async () => ({ _sum: { totalHarga: 0 } })),
       count: vi.fn(async () => 0),
       findMany: vi.fn(async () => []),
+      groupBy: vi.fn(async () => []),
     },
     pesananPelanggan: {
       findMany: vi.fn(async () => []),
@@ -119,6 +160,7 @@ const { users, customers, resetStore, mockPrisma } = vi.hoisted(() => {
     logAudit: {
       findMany: vi.fn(async () => []),
       count: vi.fn(async () => 0),
+      create: vi.fn(async () => ({ id: 1 })),
     },
     cmsContent: {
       findMany: vi.fn(async () => []),
@@ -212,12 +254,15 @@ describe('Auth & Role-Boundary Gating Integration (TASK-009)', () => {
       id: 101,
       nama: 'Pelanggan Uji',
       email: 'customer@soju.test',
-      telepon: '081234567890',
+      noTelepon: '081234567890',
       alamat: 'Jl. Uji Coba No. 1',
       passwordHash,
       aktif: true,
       promosiDiizinkan: true,
+      promosiDisetujuiPada: now,
+      promosiBerhentiPada: null,
       emailTerverifikasiPada: now,
+      terakhirMasukPada: null,
       dibuatPada: now,
     };
 
@@ -234,20 +279,21 @@ describe('Auth & Role-Boundary Gating Integration (TASK-009)', () => {
     vi.clearAllMocks();
   });
 
-  describe('ADMIN operational access vs SUPER_ADMIN-only gating', () => {
+  describe('ADMIN operational access vs SUPER_ADMIN-only gating (RBAC v3.0)', () => {
     const sharedOperationalEndpoints = [
       '/api/v1/products',
       '/api/v1/dashboard/summary',
       '/api/v1/transactions',
       '/api/v1/customer-orders',
-      '/api/v1/audit-log',
+      '/api/v1/cms/content',
+      '/api/v1/customers',
     ];
 
     const superAdminOnlyEndpoints = [
       '/api/v1/users',
-      '/api/v1/cms/content',
-      '/api/v1/customers',
+      '/api/v1/audit-log',
       '/api/v1/customer-campaigns',
+      '/api/v1/reports/laba-rugi',
     ];
 
     it.each(sharedOperationalEndpoints)(
@@ -285,6 +331,99 @@ describe('Auth & Role-Boundary Gating Integration (TASK-009)', () => {
         expect(res.body.success).toBe(true);
       }
     );
+
+    it('blocks ADMIN with 403 when trying to change product price, create, or delete product', async () => {
+      const adminToken = signAdminToken(admin);
+
+      const priceRes = await request(app)
+        .put('/api/v1/products/1')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ deskripsi: 'Ubah harga', hargaDefault: 99000 });
+      expect(priceRes.status).toBe(403);
+      expect(priceRes.body.success).toBe(false);
+
+      const createRes = await request(app)
+        .post('/api/v1/products')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ namaBarang: 'Menu Baru', hargaDefault: 25000 });
+      expect(createRes.status).toBe(403);
+
+      const deleteRes = await request(app)
+        .delete('/api/v1/products/1')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(deleteRes.status).toBe(403);
+
+      const customerStatusRes = await request(app)
+        .patch('/api/v1/customers/101/status')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ aktif: false });
+      expect(customerStatusRes.status).toBe(403);
+    });
+
+    it('allows ADMIN to update product non-price fields (200) and allows SUPER_ADMIN to change price (200)', async () => {
+      const adminUpdateRes = await request(app)
+        .put('/api/v1/products/1')
+        .set('Authorization', `Bearer ${signAdminToken(admin)}`)
+        .send({ deskripsi: 'Deskripsi baru dari admin', hargaDefault: 75000 });
+      expect(adminUpdateRes.status).toBe(200);
+      expect(adminUpdateRes.body.success).toBe(true);
+
+      const ownerPriceRes = await request(app)
+        .put('/api/v1/products/1')
+        .set('Authorization', `Bearer ${signAdminToken(superAdmin)}`)
+        .send({ hargaDefault: 80000 });
+      expect(ownerPriceRes.status).toBe(200);
+      expect(ownerPriceRes.body.data.hargaDefault).toBe(80000);
+    });
+  });
+
+  describe('POST /api/v1/auth/unified-login', () => {
+    it('routes SUPER_ADMIN to portal ADMIN with role SUPER_ADMIN', async () => {
+      const res = await request(app).post('/api/v1/auth/unified-login').send({
+        email: superAdmin.email,
+        password: 'PasswordKuat123!',
+      });
+      expect(res.status).toBe(200);
+      expect(res.body.data.portal).toBe('ADMIN');
+      expect(res.body.data.role).toBe('SUPER_ADMIN');
+      expect(res.body.data.token).toBeTruthy();
+      expect(res.body.data.user.email).toBe(superAdmin.email);
+    });
+
+    it('routes ADMIN to portal ADMIN with role ADMIN', async () => {
+      const res = await request(app).post('/api/v1/auth/unified-login').send({
+        email: admin.email,
+        password: 'PasswordKuat123!',
+      });
+      expect(res.status).toBe(200);
+      expect(res.body.data.portal).toBe('ADMIN');
+      expect(res.body.data.role).toBe('ADMIN');
+    });
+
+    it('routes CUSTOMER to portal CUSTOMER with customer profile', async () => {
+      const res = await request(app).post('/api/v1/auth/unified-login').send({
+        email: customer.email,
+        password: 'PasswordKuat123!',
+      });
+      expect(res.status).toBe(200);
+      expect(res.body.data.portal).toBe('CUSTOMER');
+      expect(res.body.data.role).toBe('CUSTOMER');
+      expect(res.body.data.customer.email).toBe(customer.email);
+    });
+
+    it('rejects inactive admin with 403 and wrong password with 401', async () => {
+      const inactiveRes = await request(app).post('/api/v1/auth/unified-login').send({
+        email: inactiveAdmin.email,
+        password: 'PasswordKuat123!',
+      });
+      expect(inactiveRes.status).toBe(403);
+
+      const wrongPassRes = await request(app).post('/api/v1/auth/unified-login').send({
+        email: customer.email,
+        password: 'SalahPassword123',
+      });
+      expect(wrongPassRes.status).toBe(401);
+    });
   });
 
   describe('Cross-token isolation between /api/v1/* and /api/customer/*', () => {

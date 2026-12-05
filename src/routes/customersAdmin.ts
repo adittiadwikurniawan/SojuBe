@@ -7,7 +7,7 @@ import prisma from '../utils/database';
 import { errorResponse, successResponse } from '../utils/response';
 
 const router = Router();
-router.use(authenticate, authorizeRoles('SUPER_ADMIN'));
+router.use(authenticate, authorizeRoles('ADMIN', 'SUPER_ADMIN'));
 
 router.get('/summary', async (_req: AuthRequest, res: Response, next) => {
   try {
@@ -83,7 +83,7 @@ router.get('/:id', async (req: AuthRequest, res: Response, next) => {
   } catch (error) { next(error); }
 });
 
-router.patch('/:id/status', async (req: AuthRequest, res: Response, next) => {
+router.patch('/:id/status', authorizeRoles('SUPER_ADMIN'), async (req: AuthRequest, res: Response, next) => {
   try {
     const id = Number(req.params.id);
     const aktif = req.body?.aktif;

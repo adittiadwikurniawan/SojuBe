@@ -138,8 +138,8 @@ router.get('/:id/image', async (req: Request, res: Response, next) => {
   }
 });
 
-// POST /products
-router.post('/', optionalImageUpload, async (req: AuthRequest, res: Response, next) => {
+// POST /products (hanya SUPER_ADMIN yang boleh menambah produk baru & menetapkan harga)
+router.post('/', authorizeRoles('SUPER_ADMIN'), optionalImageUpload, async (req: AuthRequest, res: Response, next) => {
   try {
     const {
       kode,
@@ -265,12 +265,23 @@ router.put('/:id', optionalImageUpload, async (req: AuthRequest, res: Response, 
       throw errorResponse('Product not found', 404);
     }
 
+    const incomingPriceRaw = hargaDefault !== undefined ? hargaDefault : harga_default;
+    if (req.user?.role === 'ADMIN' && incomingPriceRaw !== undefined && incomingPriceRaw !== '') {
+      const incomingPrice = Number(incomingPriceRaw);
+      const currentPrice = Number(existing.hargaDefault);
+      if (!Number.isFinite(incomingPrice) || incomingPrice !== currentPrice) {
+        throw errorResponse('Admin tidak memiliki izin mengubah harga produk. Hubungi Super Admin.', 403);
+      }
+    }
+
     const updateData: any = {};
     if (kode || kode_produk) updateData.kode = kode || kode_produk;
     if (namaBarang || nama_barang) updateData.namaBarang = namaBarang || nama_barang;
     if (varian !== undefined) updateData.varian = varian;
     if (satuan !== undefined) updateData.satuan = satuan;
-    if (hargaDefault !== undefined || harga_default !== undefined) updateData.hargaDefault = hargaDefault ?? harga_default;
+    if (req.user?.role !== 'ADMIN' && (hargaDefault !== undefined || harga_default !== undefined)) {
+      updateData.hargaDefault = hargaDefault ?? harga_default;
+    }
 
     if (req.file || gambar !== undefined) {
       const { image, fileName } = extractIncomingImage(req, gambar);
@@ -345,8 +356,8 @@ router.put('/:id', optionalImageUpload, async (req: AuthRequest, res: Response, 
   }
 });
 
-// DELETE /products/:id (soft delete)
-router.delete('/:id', async (req: AuthRequest, res: Response, next) => {
+// DELETE /products/:id (soft delete — hanya SUPER_ADMIN)
+router.delete('/:id', authorizeRoles('SUPER_ADMIN'), async (req: AuthRequest, res: Response, next) => {
   try {
     const id = parseInt(String(req.params.id));
     

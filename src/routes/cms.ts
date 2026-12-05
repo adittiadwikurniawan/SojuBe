@@ -7,7 +7,7 @@ import { AksiLog } from '@prisma/client';
 
 const router = Router();
 
-router.use(authenticate, authorizeRoles('SUPER_ADMIN'));
+router.use(authenticate, authorizeRoles('ADMIN', 'SUPER_ADMIN'));
 
 
 // ================= CMS CONTENT =================

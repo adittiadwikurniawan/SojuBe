@@ -43,6 +43,7 @@ describe('emailService', () => {
 
   beforeEach(() => {
     process.env = { ...originalEnv };
+    delete process.env.BREVO_API_KEY;
     delete process.env.SMTP_HOST;
     delete process.env.SMTP_PORT;
     delete process.env.SMTP_SECURE;
@@ -325,6 +326,61 @@ describe('emailService', () => {
       expect(err.code).toBe('EMAIL_CONNECTION_FAILED');
       expect(err.message).toContain('tidak dapat dijangkau');
       expect(err.message).not.toContain('ETIMEDOUT');
+    });
+  });
+
+  describe('Brevo HTTP API mode (BREVO_API_KEY configured)', () => {
+    it('dispatches via Brevo REST API with api-key header and branded HTML', async () => {
+      process.env.BREVO_API_KEY = 'xkeysib-test-brevo-key';
+      process.env.EMAIL_FROM = 'SOJU Frozen <no-reply@soju.my.id>';
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        status: 201,
+        text: async () => JSON.stringify({ messageId: '<brevo-msg-123@brevo.com>' }),
+      } as Response);
+
+      const result = await sendVerificationEmail({
+        to: 'pelanggan@soju.test',
+        nama: 'Rani',
+        token: 'tok-brevo-1',
+      });
+
+      expect(result).toMatchObject({
+        delivered: true,
+        mode: 'brevo',
+        messageId: '<brevo-msg-123@brevo.com>',
+        to: 'pelanggan@soju.test',
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchSpy.mock.calls[0];
+      expect(url).toBe('https://api.brevo.com/v3/smtp/email');
+      expect((init?.headers as Record<string, string>)['api-key']).toBe('xkeysib-test-brevo-key');
+      const sentBody = JSON.parse(String(init?.body));
+      expect(sentBody.sender).toEqual({ name: 'SOJU Frozen', email: 'no-reply@soju.my.id' });
+      expect(sentBody.to).toEqual([{ email: 'pelanggan@soju.test' }]);
+      expect(sentBody.htmlContent).toContain('tok-brevo-1');
+    });
+
+    it('maps Brevo 401 unauthorized into sanitized EmailDeliveryError without leaking key', async () => {
+      process.env.BREVO_API_KEY = 'xkeysib-invalid-key';
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        text: async () => JSON.stringify({ code: 'unauthorized', message: 'Key not found' }),
+      } as Response);
+
+      const err = await sendPasswordResetEmail({
+        to: 'owner@soju.test',
+        token: 'tok-brevo-fail',
+        targetType: 'ADMIN',
+      }).catch((e) => e);
+
+      expect(err).toBeInstanceOf(EmailDeliveryError);
+      expect(err.status).toBe(503);
+      expect(err.code).toBe('EMAIL_AUTH_FAILED');
+      expect(err.message).not.toContain('xkeysib-invalid-key');
     });
   });
 });

@@ -125,6 +125,8 @@ model Pengguna {
   refreshSessions     RefreshSession[]
   aiDocuments         AiDocument[]
   aiConversations     AiConversation[]
+  notifikasi          Notifikasi[]
+  pushSubscriptions   PushSubscription[]
 
   @@map("pengguna")
   @@index([aktif, peran])
@@ -212,6 +214,8 @@ model Pelanggan {
   pesanan             PesananPelanggan[]
   passwordResetTokens PasswordResetToken[]
   refreshSessions     RefreshSession[]
+  notifikasi          Notifikasi[]
+  pushSubscriptions   PushSubscription[]
 
   @@map("pelanggan")
   @@index([aktif, terakhirMasukPada])
@@ -515,4 +519,50 @@ model AiMessage {
   @@map("ai_message")
   @@index([conversationId, createdAt])
 }
+
+/// Inbox notifikasi real-time lintas peran (SUPER_ADMIN, ADMIN, CUSTOMER).
+model Notifikasi {
+  id          Int             @id @default(autoincrement())
+  targetType  TokenTargetType @map("target_type")
+  penggunaId  Int?            @map("pengguna_id")
+  pelangganId Int?            @map("pelanggan_id")
+  tipe        String          @db.VarChar(40)
+  judul       String          @db.VarChar(160)
+  pesan       String          @db.Text
+  actionUrl   String?         @map("action_url") @db.VarChar(255)
+  meta        Json?
+  dibacaPada  DateTime?       @map("dibaca_pada") @db.DateTime(0)
+  dibuatPada  DateTime        @default(now()) @map("dibuat_pada") @db.DateTime(0)
+
+  pengguna  Pengguna?  @relation(fields: [penggunaId], references: [id], onDelete: Cascade)
+  pelanggan Pelanggan? @relation(fields: [pelangganId], references: [id], onDelete: Cascade)
+
+  @@map("notifikasi")
+  @@index([targetType, penggunaId, dibacaPada, dibuatPada])
+  @@index([targetType, pelangganId, dibacaPada, dibuatPada])
+}
+
+/// Langganan Web Push (VAPID gratis) & token perangkat Mobile untuk push notification.
+model PushSubscription {
+  id          Int             @id @default(autoincrement())
+  targetType  TokenTargetType @map("target_type")
+  penggunaId  Int?            @map("pengguna_id")
+  pelangganId Int?            @map("pelanggan_id")
+  platform    String          @default("web") @db.VarChar(20)
+  endpoint    String?         @db.VarChar(500)
+  p256dh      String?         @db.VarChar(255)
+  auth        String?         @db.VarChar(255)
+  fcmToken    String?         @unique @map("fcm_token") @db.VarChar(255)
+  userAgent   String?         @map("user_agent") @db.VarChar(255)
+  dibuatPada  DateTime        @default(now()) @map("dibuat_pada") @db.DateTime(0)
+
+  pengguna  Pengguna?  @relation(fields: [penggunaId], references: [id], onDelete: Cascade)
+  pelanggan Pelanggan? @relation(fields: [pelangganId], references: [id], onDelete: Cascade)
+
+  @@map("push_subscription")
+  @@index([targetType, penggunaId])
+  @@index([targetType, pelangganId])
+  @@index([endpoint(length: 191)])
+}
+
 

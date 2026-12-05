@@ -15,9 +15,15 @@ import {
 } from '../services/sessionService';
 import {
   clearAdminAuthCookies,
+  clearCustomerAuthCookies,
   getAdminRefreshTokenFromRequest,
   setAdminAuthCookies,
+  setCustomerAuthCookies,
 } from '../utils/authCookies';
+import {
+  CustomerAuthServiceError,
+  loginCustomer,
+} from '../services/customerAuthService';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { successResponse, errorResponse } from '../utils/response';
 import prisma from '../utils/database';
@@ -32,6 +38,101 @@ const mapServiceError = (error: unknown) => {
   }
   return error;
 };
+
+// POST /auth/unified-login (deteksi otomatis SUPER_ADMIN / ADMIN / CUSTOMER dari email)
+router.post('/unified-login', async (req: Request, res: Response, next) => {
+  try {
+    const emailRaw = typeof req.body?.email === 'string' ? req.body.email : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const email = emailRaw.trim().toLowerCase();
+
+    if (!email || !password) {
+      throw errorResponse('Email dan password wajib diisi', 400);
+    }
+
+    const userAgent = req.get('user-agent') || null;
+    const ipAddress = req.ip || null;
+
+    // 1. Cek akun staff (Pengguna: SUPER_ADMIN / ADMIN)
+    const staff = await prisma.pengguna.findUnique({ where: { email } });
+    if (staff) {
+      const isValidStaffPassword = await bcrypt.compare(password, staff.passwordHash);
+      if (isValidStaffPassword) {
+        if (!staff.aktif) {
+          throw errorResponse('Akun admin dinonaktifkan. Hubungi Super Admin.', 403);
+        }
+
+        const terakhirMasukPada = new Date();
+        await prisma.pengguna.update({
+          where: { id: staff.id },
+          data: { terakhirMasukPada },
+        });
+
+        const token = signAdminAccessToken(staff.id, staff.email);
+        const session = await issueRefreshSession({
+          targetType: 'ADMIN',
+          targetId: staff.id,
+          userAgent,
+          ipAddress,
+        });
+
+        clearCustomerAuthCookies(res);
+        setAdminAuthCookies(res, {
+          accessToken: token,
+          refreshToken: session.refreshToken,
+        });
+
+        res.json(
+          successResponse({
+            portal: 'ADMIN' as const,
+            role: staff.peran,
+            token,
+            refreshToken: session.refreshToken,
+            user: {
+              id: staff.id,
+              nama: staff.nama,
+              email: staff.email,
+              peran: staff.peran,
+              aktif: staff.aktif,
+              terakhirMasukPada,
+            },
+          })
+        );
+        return;
+      }
+    }
+
+    // 2. Cek akun pelanggan (Pelanggan: CUSTOMER)
+    const customerResult = await loginCustomer({
+      email,
+      password,
+      userAgent,
+      ipAddress,
+    });
+
+    clearAdminAuthCookies(res);
+    setCustomerAuthCookies(res, {
+      accessToken: customerResult.token,
+      refreshToken: customerResult.refreshToken,
+    });
+
+    res.json(
+      successResponse({
+        portal: 'CUSTOMER' as const,
+        role: 'CUSTOMER' as const,
+        token: customerResult.token,
+        refreshToken: customerResult.refreshToken,
+        customer: customerResult.customer,
+      })
+    );
+  } catch (error) {
+    if (error instanceof CustomerAuthServiceError) {
+      next(errorResponse(error.message, error.status));
+      return;
+    }
+    next(mapServiceError(error));
+  }
+});
 
 // POST /auth/login
 router.post('/login', async (req: Request, res: Response, next) => {

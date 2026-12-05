@@ -2,6 +2,26 @@ import { Router, Response } from 'express';
 import { authenticate, authorizeRoles, AuthRequest } from '../middleware/auth';
 import prisma from '../utils/database';
 import { errorResponse, successResponse } from '../utils/response';
+import { notifyCustomer } from '../services/notificationService';
+
+const STATUS_NOTIF_COPY: Record<string, { judul: string; pesan: (kode: string) => string }> = {
+  MENUNGGU_KONFIRMASI: {
+    judul: 'Menunggu Konfirmasi',
+    pesan: (kode) => `Pesanan #${kode} menunggu konfirmasi dapur SOJU.`,
+  },
+  DIPROSES: {
+    judul: 'Pesanan Sedang Diproses',
+    pesan: (kode) => `Pesanan #${kode} telah dikonfirmasi dan sedang disiapkan oleh dapur SOJU.`,
+  },
+  SELESAI: {
+    judul: 'Pesanan Selesai',
+    pesan: (kode) => `Pesanan #${kode} telah selesai. Terima kasih telah berbelanja di SOJU!`,
+  },
+  DIBATALKAN: {
+    judul: 'Pesanan Dibatalkan',
+    pesan: (kode) => `Pesanan #${kode} dibatalkan. Hubungi admin SOJU jika memerlukan bantuan.`,
+  },
+};
 
 const router = Router();
 router.use(authenticate, authorizeRoles('ADMIN', 'SUPER_ADMIN'));
@@ -34,6 +54,21 @@ router.patch('/:id/status', async (req: AuthRequest, res: Response, next) => {
       data: { status },
       include: { pelanggan: { select: { id: true, nama: true, email: true, noTelepon: true } }, item: true },
     });
+
+    if (updated.pelangganId) {
+      const copy = STATUS_NOTIF_COPY[status] ?? {
+        judul: 'Status Pesanan Diperbarui',
+        pesan: (kode: string) => `Status pesanan #${kode} diperbarui menjadi ${status}.`,
+      };
+      void notifyCustomer(updated.pelangganId, {
+        tipe: 'STATUS_PESANAN',
+        judul: `${copy.judul} #${updated.kode}`,
+        pesan: copy.pesan(updated.kode),
+        actionUrl: `/dashboard-customer/pesanan?kode=${encodeURIComponent(updated.kode)}`,
+        meta: { pesananId: updated.id, kode: updated.kode, status },
+      });
+    }
+
     res.json(successResponse(updated, 'Status pesanan diperbarui'));
   } catch (error) { next(error); }
 });

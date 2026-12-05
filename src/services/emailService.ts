@@ -1,7 +1,7 @@
 import nodemailer from 'nodemailer';
 import { Resend } from 'resend';
 
-export type EmailDeliveryMode = 'smtp' | 'resend' | 'console';
+export type EmailDeliveryMode = 'brevo' | 'smtp' | 'resend' | 'console';
 
 export type EmailDeliveryErrorCode =
   | 'EMAIL_AUTH_FAILED'
@@ -31,7 +31,7 @@ export class EmailDeliveryError extends Error {
 }
 
 const buildEmailDeliveryError = (
-  provider: 'smtp' | 'resend',
+  provider: 'brevo' | 'smtp' | 'resend',
   rawReason: string
 ): EmailDeliveryError => {
   const normalized = rawReason.toLowerCase();
@@ -267,7 +267,78 @@ const renderBrandedEmailHtml = (params: BrandedEmailTemplateParams): string => {
 </html>`;
 };
 
+const parseEmailFromHeader = (rawFrom: string): { name: string; email: string } => {
+  const match = rawFrom.match(/^\s*(.*?)\s*<([^<>]+)>\s*$/);
+  if (match) {
+    return {
+      name: match[1].replace(/^["']|["']$/g, '').trim() || 'SOJU FnB',
+      email: match[2].trim(),
+    };
+  }
+  return { name: 'SOJU FnB', email: rawFrom.trim() };
+};
+
 const dispatchEmail = async (payload: InternalEmailPayload): Promise<EmailSendResult> => {
+  const brevoApiKey = process.env.BREVO_API_KEY?.trim();
+
+  if (brevoApiKey) {
+    const sender = parseEmailFromHeader(getEmailFrom());
+    try {
+      const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'api-key': brevoApiKey,
+        },
+        body: JSON.stringify({
+          sender,
+          to: [{ email: payload.to }],
+          subject: payload.subject,
+          htmlContent: payload.html,
+          textContent: payload.text,
+        }),
+        signal: AbortSignal.timeout(12_000),
+      });
+
+      const rawText = await response.text();
+      let parsed: { messageId?: string; message?: string; code?: string } | null = null;
+      try {
+        parsed = rawText ? (JSON.parse(rawText) as { messageId?: string; message?: string; code?: string }) : null;
+      } catch {
+        parsed = null;
+      }
+
+      if (!response.ok) {
+        const reason = `${response.status} ${parsed?.code || ''} ${parsed?.message || rawText}`.trim();
+        const friendlyError = buildEmailDeliveryError('brevo', reason);
+        if (process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true') {
+          console.error('[EmailService][BREVO_ERROR]', friendlyError.code, friendlyError.technicalDetail);
+        }
+        throw friendlyError;
+      }
+
+      return {
+        delivered: true,
+        mode: 'brevo',
+        messageId: parsed?.messageId,
+        to: payload.to,
+        subject: payload.subject,
+        actionUrl: payload.actionUrl,
+      };
+    } catch (error) {
+      if (error instanceof EmailDeliveryError) {
+        throw error;
+      }
+      const reason = error instanceof Error ? error.message : String(error);
+      const friendlyError = buildEmailDeliveryError('brevo', reason);
+      if (process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true') {
+        console.error('[EmailService][BREVO_ERROR]', friendlyError.code, friendlyError.technicalDetail);
+      }
+      throw friendlyError;
+    }
+  }
+
   const smtpConfig = getSmtpConfig();
 
   if (smtpConfig) {

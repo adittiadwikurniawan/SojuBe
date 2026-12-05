@@ -192,7 +192,7 @@ describe('Midtrans Snap Service & Webhook SHA-512', () => {
       expect(txSpy).not.toHaveBeenCalled();
     });
 
-    it('processes valid settlement webhook: marks PAID/DIPROSES and records transaksi + log_audit', async () => {
+    it('processes valid settlement webhook: marks PAID while keeping status MENUNGGU_KONFIRMASI and records transaksi + log_audit', async () => {
       vi.spyOn(prisma.pesananPelanggan, 'findFirst').mockResolvedValueOnce({
         id: 21,
         kode: 'PSN-LIVE-21',
@@ -207,7 +207,7 @@ describe('Midtrans Snap Service & Webhook SHA-512', () => {
         id: 21,
         kode: 'PSN-LIVE-21',
         paymentStatus: StatusPembayaran.PAID,
-        status: StatusPesananPelanggan.DIPROSES,
+        status: StatusPesananPelanggan.MENUNGGU_KONFIRMASI,
         paymentMethod: 'qris',
       });
       const createTxMock = vi.fn().mockResolvedValue({ id: 99, kode: 'DO1MT-123456' });
@@ -251,7 +251,15 @@ describe('Midtrans Snap Service & Webhook SHA-512', () => {
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
       expect(res.body.data.paymentStatus).toBe(StatusPembayaran.PAID);
-      expect(res.body.data.status).toBe(StatusPesananPelanggan.DIPROSES);
+      expect(res.body.data.status).toBe(StatusPesananPelanggan.MENUNGGU_KONFIRMASI);
+      expect(updateOrderMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            paymentStatus: StatusPembayaran.PAID,
+            status: StatusPesananPelanggan.MENUNGGU_KONFIRMASI,
+          }),
+        })
+      );
       expect(updateOrderMock).toHaveBeenCalledTimes(1);
       expect(createTxMock).toHaveBeenCalledTimes(1);
       expect(createAuditMock).toHaveBeenCalledTimes(1);
