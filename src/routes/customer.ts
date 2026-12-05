@@ -39,6 +39,7 @@ import {
   setCustomerAuthCookies,
 } from '../utils/authCookies';
 import { notifyAllStaff, notifyCustomer } from '../services/notificationService';
+import { evaluateCustomerCartPricing } from '../services/customerPricingService';
 
 const router = Router();
 
@@ -53,11 +54,17 @@ const mapServiceError = (error: unknown) => {
   return error;
 };
 
-function varianValid(raw: string | null, value: string) {
+function varianValid(
+  raw: string | null,
+  value: string,
+  variantNames: string[] = []
+) {
   if (!value || !value.trim()) return true;
   const allowed = new Set(
-    (raw || '')
-      .split(',')
+    [
+      ...(raw || '').split(','),
+      ...variantNames,
+    ]
       .map((item) => item.trim().toLowerCase())
       .filter(Boolean)
   );
@@ -83,11 +90,41 @@ function cartFromJson(value: Prisma.JsonValue | null): Array<{ productId: number
 
 async function validCartItems(input: unknown) {
   if (!Array.isArray(input)) throw errorResponse('Isi keranjang tidak valid');
-  const productsById = new Map<number, { id: number; namaBarang: string; varian: string | null; satuan: string; hargaDefault: Prisma.Decimal; gambar: string | null }>();
+  type CartProductRow = {
+    id: number;
+    namaBarang: string;
+    varian: string | null;
+    satuan: string;
+    hargaDefault: Prisma.Decimal;
+    gambar: string | null;
+    varianList: Array<{
+      id: number;
+      namaVarian: string;
+      harga: Prisma.Decimal;
+      hargaMinimum: Prisma.Decimal;
+    }>;
+  };
+  const productsById = new Map<number, CartProductRow>();
   const ids = [...new Set(input.map((item: any) => Number(item?.productId)).filter((id: number) => Number.isInteger(id) && id > 0))];
   const products = ids.length ? await prisma.produk.findMany({
     where: { id: { in: ids }, aktif: true },
-    select: { id: true, namaBarang: true, varian: true, satuan: true, hargaDefault: true, gambar: true },
+    select: {
+      id: true,
+      namaBarang: true,
+      varian: true,
+      satuan: true,
+      hargaDefault: true,
+      gambar: true,
+      varianList: {
+        where: { aktif: true },
+        select: {
+          id: true,
+          namaVarian: true,
+          harga: true,
+          hargaMinimum: true,
+        },
+      },
+    },
   }) : [];
   for (const product of products) productsById.set(product.id, product);
 
@@ -99,7 +136,10 @@ async function validCartItems(input: unknown) {
     const catatan = typeof raw?.catatan === 'string' ? raw.catatan.trim().slice(0, 255) : '';
     if (!product) throw errorResponse(`Produk ${productId || ''} tidak tersedia`, 400);
     if (!Number.isInteger(jumlah) || jumlah < 1 || jumlah > 99) throw errorResponse('Jumlah setiap menu harus antara 1 dan 99');
-    if (!varianValid(product.varian, varian)) throw errorResponse(`Varian untuk ${product.namaBarang} sudah tidak tersedia`);
+    const activeVariantNames = product.varianList.map((v) => v.namaVarian);
+    if (!varianValid(product.varian, varian, activeVariantNames)) {
+      throw errorResponse(`Varian untuk ${product.namaBarang} sudah tidak tersedia`);
+    }
     return { product, productId, varian, jumlah, catatan };
   });
 
@@ -450,6 +490,33 @@ router.post('/pesanan/:id/sync-payment', async (req: CustomerRequest, res: Respo
   }
 });
 
+// POST /api/customer/checkout/preview
+// Pratinjau rincian diskon promo otomatis, voucher toko, dan guardrail harga minimum di Backend.
+router.post('/checkout/preview', async (req: CustomerRequest, res: Response, next) => {
+  try {
+    const customer = await prisma.pelanggan.findUnique({ where: { id: req.customer!.id } });
+    if (!customer) throw errorResponse('Akun customer tidak ditemukan', 404);
+
+    const rawCart =
+      Array.isArray(req.body?.items) && req.body.items.length > 0
+        ? req.body.items
+        : cartFromJson(customer.keranjang);
+    const items = await validCartItems(rawCart);
+    const voucherKode =
+      typeof req.body?.voucherKode === 'string' ? req.body.voucherKode.trim() : '';
+
+    const evaluation = await evaluateCustomerCartPricing({
+      customerId: customer.id,
+      items,
+      voucherKode,
+    });
+
+    res.json(successResponse(evaluation.publicSummary));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // POST /api/customer/checkout; price and product details are read from DB, never trusted from browser.
 router.post('/checkout', async (req: CustomerRequest, res: Response, next) => {
   try {
@@ -470,6 +537,8 @@ router.post('/checkout', async (req: CustomerRequest, res: Response, next) => {
       typeof req.body?.alamat === 'string' && req.body.alamat.trim()
         ? req.body.alamat.trim()
         : customer.alamat;
+    const voucherKode =
+      typeof req.body?.voucherKode === 'string' ? req.body.voucherKode.trim() : '';
 
     if (namaPenerima.length < 3) throw errorResponse('Nama penerima minimal 3 karakter', 400);
     if (noTelepon.replace(/[^0-9]/g, '').length < 10) {
@@ -477,7 +546,17 @@ router.post('/checkout', async (req: CustomerRequest, res: Response, next) => {
     }
     if (alamat.length < 10) throw errorResponse('Alamat pengiriman minimal 10 karakter', 400);
 
-    const total = items.reduce((sum, item) => sum.add(item.product.hargaDefault.mul(item.jumlah)), new Prisma.Decimal(0));
+    const evaluation = await evaluateCustomerCartPricing({
+      customerId: customer.id,
+      items,
+      voucherKode,
+    });
+    if (voucherKode && evaluation.voucherHardError) {
+      throw errorResponse(evaluation.voucherHardError, 400);
+    }
+
+    const pricing = evaluation.publicSummary;
+    const total = new Prisma.Decimal(pricing.totalAkhir);
     const kode = `PSN-${Date.now()}-${String(randomInt(0, 1_000_000)).padStart(6, '0')}`;
     const clientSource =
       typeof req.body?.clientSource === 'string' && req.body.clientSource.trim().toLowerCase() === 'mobile'
@@ -488,24 +567,59 @@ router.post('/checkout', async (req: CustomerRequest, res: Response, next) => {
         ? getMidtransMobileCallbackFinishUrl()
         : getMidtransCallbackFinishUrl();
 
+    const snapItems = evaluation.resolvedItems.map((item) => ({
+      id: String(item.productId),
+      name: item.namaBarang,
+      price: item.hargaNormal,
+      quantity: item.jumlah,
+    }));
+    if (pricing.diskonPromo > 0) {
+      snapItems.push({
+        id: 'DISKON-PROMO',
+        name: 'Diskon Promo SOJU',
+        price: -Math.round(pricing.diskonPromo),
+        quantity: 1,
+      });
+    }
+    if (pricing.diskonVoucher > 0) {
+      snapItems.push({
+        id: 'VOUCHER-SOJU',
+        name: `Voucher ${pricing.voucherDipakai?.kode || 'SOJU'}`.slice(0, 50),
+        price: -Math.round(pricing.diskonVoucher),
+        quantity: 1,
+      });
+    }
+
     const snap = await createSnapTransaction({
       orderId: kode,
-      grossAmount: Number(total),
+      grossAmount: Math.round(pricing.totalAkhir),
       callbackFinishUrl,
       customer: {
         firstName: namaPenerima,
         email: customer.email,
         phone: noTelepon,
       },
-      items: items.map(({ product, productId, jumlah }) => ({
-        id: String(productId),
-        name: product.namaBarang,
-        price: Number(product.hargaDefault),
-        quantity: jumlah,
-      })),
+      items: snapItems,
     });
 
     const pesanan = await prisma.$transaction(async (tx) => {
+      if (evaluation.appliedVoucherId) {
+        const voucherWhere: Prisma.VoucherWhereInput = {
+          id: evaluation.appliedVoucherId,
+          aktif: true,
+          ...(evaluation.appliedVoucherKuotaTotal != null
+            ? { terpakai: { lt: evaluation.appliedVoucherKuotaTotal } }
+            : {}),
+        };
+        const updatedVoucher = await tx.voucher.updateMany({
+          where: voucherWhere,
+          data: { terpakai: { increment: 1 } },
+        });
+        if (updatedVoucher.count === 0) {
+          throw errorResponse('Kuota voucher baru saja habis atau tidak aktif lagi', 409);
+        }
+      }
+
       const created = await tx.pesananPelanggan.create({
         data: {
           kode,
@@ -521,40 +635,73 @@ router.post('/checkout', async (req: CustomerRequest, res: Response, next) => {
           snapToken: snap.token,
           snapRedirectUrl: snap.redirectUrl,
           paymentExpiredAt: snap.expiredAt,
-          item: { create: items.map(({ product, productId, varian, jumlah, catatan }) => ({
-            produkId: productId,
-            namaProduk: product.namaBarang,
-            varian: varian || null,
-            satuan: product.satuan,
-            harga: product.hargaDefault,
-            jumlah,
-            catatan: catatan || null,
-            subtotal: product.hargaDefault.mul(jumlah),
-          })) },
+          item: {
+            create: evaluation.resolvedItems.map((item) => ({
+              produkId: item.productId,
+              namaProduk: item.namaBarang,
+              varian: item.varian || null,
+              satuan: item.satuan,
+              harga: new Prisma.Decimal(item.hargaNormal),
+              jumlah: item.jumlah,
+              catatan: item.catatan || null,
+              subtotal: new Prisma.Decimal(item.hargaNormal * item.jumlah),
+            })),
+          },
         },
         include: { item: true },
       });
+
+      if (evaluation.appliedVoucherId && pricing.voucherDipakai) {
+        await tx.voucherPakai.create({
+          data: {
+            voucherId: evaluation.appliedVoucherId,
+            pelangganId: customer.id,
+            pesananId: created.id,
+            potongan: new Prisma.Decimal(pricing.diskonVoucher),
+          },
+        });
+      }
+
+      if (evaluation.appliedRuleIds.length > 0) {
+        await tx.aturanHarga.updateMany({
+          where: { id: { in: evaluation.appliedRuleIds } },
+          data: { terpakai: { increment: 1 } },
+        });
+      }
+
       await tx.pelanggan.update({ where: { id: customer.id }, data: { keranjang: [] } });
       return created;
     });
 
     const formattedTotal = `Rp ${Number(total).toLocaleString('id-ID')}`;
+    const discountNote =
+      pricing.totalDiskon > 0
+        ? ` (hemat Rp ${Math.round(pricing.totalDiskon).toLocaleString('id-ID')}${pricing.voucherDipakai ? ` · voucher ${pricing.voucherDipakai.kode}` : ''})`
+        : '';
     void notifyAllStaff({
       tipe: 'PESANAN_BARU',
       judul: `Pesanan Baru #${pesanan.kode}`,
-      pesan: `${namaPenerima} membuat pesanan senilai ${formattedTotal}. Menunggu pembayaran & konfirmasi.`,
+      pesan: `${namaPenerima} membuat pesanan senilai ${formattedTotal}${discountNote}. Menunggu pembayaran & konfirmasi.`,
       actionUrl: `/dashboard/orders?kode=${encodeURIComponent(pesanan.kode)}`,
       meta: { pesananId: pesanan.id, kode: pesanan.kode, total: Number(total) },
     });
     void notifyCustomer(customer.id, {
       tipe: 'PESANAN_DIBUAT',
       judul: `Pesanan #${pesanan.kode} Dibuat`,
-      pesan: `Total ${formattedTotal}. Selesaikan pembayaran melalui Midtrans agar pesanan segera dikonfirmasi dapur.`,
+      pesan: `Total ${formattedTotal}${discountNote}. Selesaikan pembayaran melalui Midtrans agar pesanan segera dikonfirmasi dapur.`,
       actionUrl: `/dashboard-customer/pesanan?kode=${encodeURIComponent(pesanan.kode)}`,
       meta: { pesananId: pesanan.id, kode: pesanan.kode, total: Number(total) },
     });
 
-    res.status(201).json(successResponse(pesanan, 'Pesanan berhasil dibuat, silakan selesaikan pembayaran via Midtrans'));
+    res.status(201).json(
+      successResponse(
+        {
+          ...pesanan,
+          pricing,
+        },
+        'Pesanan berhasil dibuat, silakan selesaikan pembayaran via Midtrans'
+      )
+    );
   } catch (error) { next(error); }
 });
 
