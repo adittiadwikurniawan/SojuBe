@@ -94,6 +94,7 @@ export interface VerificationEmailParams {
   token: string;
   actionUrl?: string;
   expiresInMinutes?: number;
+  clientSource?: 'web' | 'mobile';
 }
 
 export interface AdminInviteEmailParams {
@@ -168,6 +169,7 @@ const escapeHtml = (value: string): string => {
 interface BrandedEmailTemplateParams {
   recipientEmail: string;
   heading: string;
+  preheader?: string;
   greetingName: string;
   bodyHtml: string;
   ctaLabel: string;
@@ -179,6 +181,7 @@ const renderBrandedEmailHtml = (params: BrandedEmailTemplateParams): string => {
   const safeName = escapeHtml(params.greetingName);
   const safeEmail = escapeHtml(params.recipientEmail);
   const safeHeading = escapeHtml(params.heading);
+  const safePreheader = params.preheader ? escapeHtml(params.preheader) : '';
   const safeCta = escapeHtml(params.ctaLabel);
   const safeUrl = escapeHtml(params.actionUrl);
 
@@ -190,6 +193,7 @@ const renderBrandedEmailHtml = (params: BrandedEmailTemplateParams): string => {
   <title>${safeHeading}</title>
 </head>
 <body style="margin:0;padding:24px 12px;background-color:#F8FAFC;font-family:'Plus Jakarta Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1E293B;">
+  ${safePreheader ? `<div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">${safePreheader}</div>` : ''}
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:480px;margin:0 auto;">
     <tr>
       <td style="background-color:#EBF2FF;border:1.5px solid #93B4FF;border-radius:24px;padding:32px 24px 24px 24px;">
@@ -451,6 +455,7 @@ export const sendPasswordResetEmail = async (
   const html = renderBrandedEmailHtml({
     recipientEmail: params.to,
     heading: 'Lupa Password!',
+    preheader: `Halo ${greetingName}, klik tombol di dalam email ini untuk mengatur ulang password akun SOJU FnB Anda.`,
     greetingName,
     bodyHtml: 'Klik tombol biru di bawah untuk membuat password baru.',
     ctaLabel: 'Create new password',
@@ -480,9 +485,10 @@ export const sendVerificationEmail = async (
   params: VerificationEmailParams
 ): Promise<EmailSendResult> => {
   const baseUrl = getWebAppBaseUrl();
+  const sourceSuffix = params.clientSource === 'mobile' ? '&source=mobile' : '';
   const actionUrl =
     params.actionUrl?.trim() ||
-    `${baseUrl}/customer/verifikasi-email?token=${encodeURIComponent(params.token)}`;
+    `${baseUrl}/customer/verifikasi-email?token=${encodeURIComponent(params.token)}${sourceSuffix}`;
   const expiresInMinutes = params.expiresInMinutes ?? 45;
   const greetingName = params.nama?.trim() || 'Pelanggan';
   const subject = 'Verifikasi Email Akun SOJU FnB';
@@ -490,6 +496,7 @@ export const sendVerificationEmail = async (
   const html = renderBrandedEmailHtml({
     recipientEmail: params.to,
     heading: 'Verifikasi Email!',
+    preheader: `Halo ${greetingName}, klik tautan verifikasi di dalam email ini untuk mengaktifkan akun SOJU FnB Anda.`,
     greetingName,
     bodyHtml:
       'Terima kasih telah mendaftar di SOJU FnB. Klik tombol biru di bawah untuk memverifikasi alamat email Anda.',
@@ -535,6 +542,7 @@ export const sendAdminInviteEmail = async (
   const html = renderBrandedEmailHtml({
     recipientEmail: params.to,
     heading: 'Undangan Akun Admin!',
+    preheader: `Halo ${params.nama.trim()}, Anda diundang sebagai ${roleLabel} di dashboard SOJU FnB.`,
     greetingName: params.nama.trim(),
     bodyHtml: `Anda telah diundang${safeInviter} sebagai <strong>${roleLabel}</strong> di dashboard SOJU FnB. Klik tombol biru di bawah untuk mengatur password akun Anda.`,
     ctaLabel: 'Create new password',

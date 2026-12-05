@@ -360,6 +360,32 @@ describe('emailService', () => {
       expect(sentBody.sender).toEqual({ name: 'SOJU Frozen', email: 'no-reply@soju.my.id' });
       expect(sentBody.to).toEqual([{ email: 'pelanggan@soju.test' }]);
       expect(sentBody.htmlContent).toContain('tok-brevo-1');
+      expect(sentBody.htmlContent).toContain('mengaktifkan akun SOJU FnB Anda');
+    });
+
+    it('appends source=mobile to verification actionUrl when clientSource is mobile', async () => {
+      process.env.BREVO_API_KEY = 'xkeysib-test-brevo-key';
+      process.env.WEB_APP_URL = 'https://soju.vercel.app/';
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        status: 201,
+        text: async () => JSON.stringify({ messageId: '<brevo-mobile-1@brevo.com>' }),
+      } as Response);
+
+      const result = await sendVerificationEmail({
+        to: 'hp@soju.test',
+        nama: 'Rani',
+        token: 'tok-mobile-verify',
+        clientSource: 'mobile',
+      });
+
+      expect(result.actionUrl).toBe(
+        'https://soju.vercel.app/customer/verifikasi-email?token=tok-mobile-verify&source=mobile'
+      );
+      const [, init] = fetchSpy.mock.calls[0];
+      const sentBody = JSON.parse(String(init?.body));
+      expect(sentBody.htmlContent).toContain('source=mobile');
     });
 
     it('maps Brevo 401 unauthorized into sanitized EmailDeliveryError without leaking key', async () => {

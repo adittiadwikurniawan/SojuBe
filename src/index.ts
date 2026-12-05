@@ -110,12 +110,12 @@ app.use('/api/public/products', productsPublicRoutes);
 app.use('/api/webhooks/midtrans', midtransWebhookRoutes);
 
 // Root info endpoint
-app.get('/', (req, res) => {
+app.get('/', (_req, res) => {
   res.json({
     status: 'ok',
-    message: 'Buku Dapur Backend API Server Running',
+    message: 'SOJU FnB Backend API Server Running',
     version: '1.0.0',
-    webUI: 'http://localhost:3000'
+    webUI: process.env.WEB_APP_URL?.trim() || 'http://localhost:3000',
   });
 });
 

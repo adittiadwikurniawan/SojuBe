@@ -109,6 +109,7 @@ async function validCartItems(input: unknown) {
 // POST /api/customer/auth/daftar
 router.post('/auth/daftar', async (req, res, next) => {
   try {
+    const clientSource = req.body?.clientSource === 'mobile' ? 'mobile' : 'web';
     const result = await registerCustomer({
       nama: typeof req.body?.nama === 'string' ? req.body.nama : '',
       email: typeof req.body?.email === 'string' ? req.body.email : '',
@@ -116,6 +117,7 @@ router.post('/auth/daftar', async (req, res, next) => {
       alamat: typeof req.body?.alamat === 'string' ? req.body.alamat : '',
       password: typeof req.body?.password === 'string' ? req.body.password : '',
       promosiDiizinkan: req.body?.promosiDiizinkan === true,
+      clientSource,
       userAgent: req.get('user-agent') || null,
       ipAddress: req.ip || null,
     });
@@ -209,7 +211,8 @@ router.post('/auth/verifikasi-email', async (req, res, next) => {
 router.post('/auth/kirim-ulang-verifikasi', async (req, res, next) => {
   try {
     const email = typeof req.body?.email === 'string' ? req.body.email : '';
-    const result = await resendCustomerVerification(email);
+    const clientSource = req.body?.clientSource === 'mobile' ? 'mobile' : 'web';
+    const result = await resendCustomerVerification(email, clientSource);
     res.status(200).json(successResponse(null, result.message));
   } catch (error) {
     next(mapServiceError(error));

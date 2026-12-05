@@ -85,6 +85,7 @@ export interface RegisterCustomerParams {
   alamat: string;
   password: string;
   promosiDiizinkan?: boolean;
+  clientSource?: 'web' | 'mobile';
   userAgent?: string | null;
   ipAddress?: string | null;
 }
@@ -161,6 +162,7 @@ export const registerCustomer = async (params: RegisterCustomerParams) => {
     nama: customer.nama,
     token: issued.token,
     expiresInMinutes: issued.ttlMinutes,
+    clientSource: params.clientSource,
   });
 
   const session = await issueRefreshSession({
@@ -273,7 +275,10 @@ export const verifyCustomerEmail = async (rawToken: string) => {
   };
 };
 
-export const resendCustomerVerification = async (email: string) => {
+export const resendCustomerVerification = async (
+  email: string,
+  clientSource?: 'web' | 'mobile'
+) => {
   const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
 
   if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
@@ -303,6 +308,7 @@ export const resendCustomerVerification = async (email: string) => {
       nama: customer.nama,
       token: issued.token,
       expiresInMinutes: issued.ttlMinutes,
+      clientSource,
     });
   }
 
