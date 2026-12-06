@@ -60,10 +60,29 @@ enum SegmenKampanyePelanggan {
   SEMUA_BERIZIN
   BELUM_PERNAH_MEMESAN
   TIDAK_MEMESAN_LAGI
+  PELANGGAN_SETIA
+  LANGGANAN_RUTIN
+  BY_TAG
 }
 
 enum StatusKampanyePelanggan {
   DRAF
+  MENGIRIM
+  TERKIRIM
+  SEBAGIAN_GAGAL
+  GAGAL
+}
+
+enum ChannelKampanye {
+  EMAIL
+  PUSH
+  EMAIL_DAN_PUSH
+}
+
+enum StatusKomplain {
+  BARU
+  DIPROSES
+  SELESAI
 }
 
 enum TokenPurpose {
@@ -141,6 +160,7 @@ model Pengguna {
   pushSubscriptions   PushSubscription[]
   aturanHarga         AturanHarga[]
   voucher             Voucher[]
+  komplainDitangani   KomplainPelanggan[]
 
   @@map("pengguna")
   @@index([aktif, peran])
@@ -223,9 +243,13 @@ model Pelanggan {
   diubahPada   DateTime @updatedAt @map("diubah_pada") @db.DateTime(0)
   emailTerverifikasiPada DateTime? @map("email_terverifikasi_pada") @db.DateTime(0)
   terakhirMasukPada DateTime? @map("terakhir_masuk_pada") @db.DateTime(0)
-  promosiDiizinkan Boolean @default(false) @map("promosi_diizinkan")
+  promosiDiizinkan     Boolean   @default(false) @map("promosi_diizinkan")
   promosiDisetujuiPada DateTime? @map("promosi_disetujui_pada") @db.DateTime(0)
-  promosiBerhentiPada DateTime? @map("promosi_berhenti_pada") @db.DateTime(0)
+  promosiBerhentiPada  DateTime? @map("promosi_berhenti_pada") @db.DateTime(0)
+  catatanCrm           String?   @map("catatan_crm") @db.Text
+  tags                 Json?
+  tanggalLahir         DateTime? @map("tanggal_lahir") @db.Date
+  unsubscribeToken     String?   @unique @map("unsubscribe_token") @db.VarChar(64)
 
   pesanan             PesananPelanggan[]
   passwordResetTokens PasswordResetToken[]
@@ -233,29 +257,82 @@ model Pelanggan {
   notifikasi          Notifikasi[]
   pushSubscriptions   PushSubscription[]
   voucherPakai        VoucherPakai[]
+  logKampanye         LogPengirimanKampanye[]
+  komplain            KomplainPelanggan[]
 
   @@map("pelanggan")
   @@index([aktif, terakhirMasukPada])
   @@index([promosiDiizinkan])
 }
 
-/// Draft kampanye CRM; pengiriman baru diaktifkan setelah provider email dipilih.
+/// Kampanye CRM SOJU dengan pengiriman nyata Brevo Email & Push Notification.
 model KampanyePelanggan {
-  id                  Int                       @id @default(autoincrement())
-  judul               String                    @db.VarChar(150)
-  subjek              String                    @db.VarChar(200)
-  isi                 String                    @db.Text
-  segmen              SegmenKampanyePelanggan
-  hariTidakMemesan    Int?                      @map("hari_tidak_memesan")
-  status              StatusKampanyePelanggan   @default(DRAF)
-  dibuatOleh          Int                       @map("dibuat_oleh")
-  dibuatPada          DateTime                  @default(now()) @map("dibuat_pada") @db.DateTime(0)
-  diubahPada          DateTime                  @updatedAt @map("diubah_pada") @db.DateTime(0)
+  id               Int                       @id @default(autoincrement())
+  judul            String                    @db.VarChar(150)
+  subjek           String                    @db.VarChar(200)
+  isi              String                    @db.Text
+  segmen           SegmenKampanyePelanggan
+  channel          ChannelKampanye           @default(EMAIL)
+  filterTag        String?                   @map("filter_tag") @db.VarChar(50)
+  hariTidakMemesan Int?                      @map("hari_tidak_memesan")
+  status           StatusKampanyePelanggan   @default(DRAF)
+  dikirimPada      DateTime?                 @map("dikirim_pada") @db.DateTime(0)
+  totalTarget      Int                       @default(0) @map("total_target")
+  totalTerkirim    Int                       @default(0) @map("total_terkirim")
+  totalGagal       Int                       @default(0) @map("total_gagal")
+  dibuatOleh       Int                       @map("dibuat_oleh")
+  dibuatPada       DateTime                  @default(now()) @map("dibuat_pada") @db.DateTime(0)
+  diubahPada       DateTime                  @updatedAt @map("diubah_pada") @db.DateTime(0)
 
-  pengguna            Pengguna                  @relation(fields: [dibuatOleh], references: [id])
+  pengguna      Pengguna                @relation(fields: [dibuatOleh], references: [id])
+  logPengiriman LogPengirimanKampanye[]
 
   @@map("kampanye_pelanggan")
   @@index([dibuatPada])
+}
+
+/// Jejak pengiriman kampanye per pelanggan (Email Brevo / Push Notification).
+model LogPengirimanKampanye {
+  id          Int             @id @default(autoincrement())
+  kampanyeId  Int             @map("kampanye_id")
+  pelangganId Int             @map("pelanggan_id")
+  channel     ChannelKampanye
+  status      String          @db.VarChar(20)
+  messageId   String?         @map("message_id") @db.VarChar(160)
+  errorPesan  String?         @map("error_pesan") @db.Text
+  dikirimPada DateTime        @default(now()) @map("dikirim_pada") @db.DateTime(0)
+
+  kampanye  KampanyePelanggan @relation(fields: [kampanyeId], references: [id], onDelete: Cascade)
+  pelanggan Pelanggan         @relation(fields: [pelangganId], references: [id], onDelete: Cascade)
+
+  @@index([kampanyeId, status])
+  @@index([pelangganId])
+  @@map("log_pengiriman_kampanye")
+}
+
+/// Tiket komplain & keluhan pelanggan (BARU / DIPROSES / SELESAI).
+model KomplainPelanggan {
+  id               Int            @id @default(autoincrement())
+  kode             String         @unique @db.VarChar(30)
+  pelangganId      Int            @map("pelanggan_id")
+  pesananId        Int?           @map("pesanan_id")
+  judul            String         @db.VarChar(150)
+  deskripsi        String         @db.Text
+  status           StatusKomplain @default(BARU)
+  tanggapanAdmin   String?        @map("tanggapan_admin") @db.Text
+  ditanganiOleh    Int?           @map("ditangani_oleh")
+  dibuatPada       DateTime       @default(now()) @map("dibuat_pada") @db.DateTime(0)
+  diubahPada       DateTime       @updatedAt @map("diubah_pada") @db.DateTime(0)
+  diselesaikanPada DateTime?      @map("diselesaikan_pada") @db.DateTime(0)
+
+  pelanggan Pelanggan         @relation(fields: [pelangganId], references: [id], onDelete: Cascade)
+  pesanan   PesananPelanggan? @relation(fields: [pesananId], references: [id], onDelete: SetNull)
+  penangan  Pengguna?         @relation(fields: [ditanganiOleh], references: [id], onDelete: SetNull)
+
+  @@index([status, dibuatPada])
+  @@index([pelangganId, dibuatPada])
+  @@index([pesananId])
+  @@map("komplain_pelanggan")
 }
 
 /// Pesanan storefront tanpa pembayaran online pada tahap awal.
@@ -282,6 +359,7 @@ model PesananPelanggan {
   pelanggan    Pelanggan              @relation(fields: [pelangganId], references: [id], onDelete: Restrict)
   item         ItemPesananPelanggan[]
   voucherPakai VoucherPakai[]
+  komplain     KomplainPelanggan[]
 
   @@index([pelangganId, dibuatPada])
   @@index([status, dibuatPada])

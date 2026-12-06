@@ -566,3 +566,106 @@ export const sendAdminInviteEmail = async (
     text,
   });
 };
+
+export interface PromotionalCampaignEmailParams {
+  to: string;
+  nama: string;
+  subject: string;
+  bodyText: string;
+  unsubscribeUrl: string;
+  ctaUrl?: string;
+  ctaLabel?: string;
+  isTest?: boolean;
+}
+
+export const sendPromotionalCampaignEmail = async (
+  params: PromotionalCampaignEmailParams
+): Promise<EmailSendResult> => {
+  const baseUrl = getWebAppBaseUrl();
+  const ctaUrl = params.ctaUrl?.trim() || `${baseUrl}/customer/menu`;
+  const ctaLabel = params.ctaLabel?.trim() || 'Lihat Menu & Pesan Sekarang';
+  const safeName = escapeHtml(params.nama.trim() || 'Pelanggan SOJU');
+  const safeEmail = escapeHtml(params.to.trim());
+  const safeSubject = escapeHtml(params.subject.trim());
+  const safeCta = escapeHtml(ctaLabel);
+  const safeCtaUrl = escapeHtml(ctaUrl);
+  const safeUnsubUrl = escapeHtml(params.unsubscribeUrl.trim());
+  const formattedBodyHtml = escapeHtml(params.bodyText.trim()).replace(/\r?\n/g, '<br />');
+  const testPrefix = params.isTest ? '[UJI COBA] ' : '';
+  const finalSubject = `${testPrefix}${params.subject.trim()}`;
+
+  const html = `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${safeSubject}</title>
+</head>
+<body style="margin:0;padding:24px 12px;background-color:#F8FAFC;font-family:'Plus Jakarta Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1E293B;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">Halo ${safeName}, ada promo terbaru dari SOJU FnB untuk Anda!</div>
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:520px;margin:0 auto;">
+    <tr>
+      <td style="background-color:#EBF2FF;border:1.5px solid #93B4FF;border-radius:24px;padding:30px 24px 24px 24px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+          <tr>
+            <td style="padding-bottom:20px;">
+              <span style="font-size:26px;font-weight:800;letter-spacing:-0.03em;color:#1565F5;">SOJU FnB</span>
+              ${params.isTest ? '<span style="margin-left:8px;display:inline-block;padding:3px 8px;border-radius:999px;background:#FEF3C7;color:#92400E;font-size:11px;font-weight:700;">UJI COBA</span>' : ''}
+            </td>
+          </tr>
+          <tr>
+            <td style="padding-bottom:14px;">
+              <h1 style="margin:0;font-size:22px;line-height:1.3;font-weight:800;color:#1E293B;">${safeSubject}</h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding-bottom:12px;font-size:15px;line-height:1.6;color:#334155;">
+              Halo, <strong>${safeName}</strong>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding-bottom:24px;font-size:15px;line-height:1.65;color:#1E293B;">
+              ${formattedBodyHtml}
+            </td>
+          </tr>
+          <tr>
+            <td style="padding-bottom:24px;">
+              <a href="${safeCtaUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#0B57D0;color:#FFFFFF;font-size:14px;font-weight:700;text-decoration:none;padding:13px 28px;border-radius:999px;">
+                ${safeCta}
+              </a>
+            </td>
+          </tr>
+          <tr>
+            <td style="background-color:#FFFFFF;border-radius:16px;padding:18px;">
+              <p style="margin:0 0 10px 0;font-size:12.5px;line-height:1.6;color:#475569;">
+                Email promo ini dikirim ke <strong>${safeEmail}</strong> karena Anda mengaktifkan izin info promo SOJU FnB.
+              </p>
+              <p style="margin:0;font-size:12.5px;line-height:1.6;color:#475569;">
+                Tidak ingin menerima email promo lagi?
+                <a href="${safeUnsubUrl}" style="color:#1565F5;font-weight:700;text-decoration:underline;">Berhenti Berlangganan (1 Klik)</a>.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const text = [
+    `Halo ${params.nama.trim() || 'Pelanggan SOJU'},`,
+    params.bodyText.trim(),
+    `Lihat menu SOJU FnB: ${ctaUrl}`,
+    `Berhenti berlangganan email promo: ${params.unsubscribeUrl.trim()}`,
+  ].join('\n\n');
+
+  return dispatchEmail({
+    to: params.to.trim(),
+    subject: finalSubject,
+    actionUrl: ctaUrl,
+    token: 'campaign-promo',
+    html,
+    text,
+  });
+};

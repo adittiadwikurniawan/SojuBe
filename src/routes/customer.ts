@@ -40,6 +40,7 @@ import {
 } from '../utils/authCookies';
 import { notifyAllStaff, notifyCustomer } from '../services/notificationService';
 import { evaluateCustomerCartPricing } from '../services/customerPricingService';
+import { generateComplaintCode } from './complaintsAdmin';
 
 const router = Router();
 
@@ -286,6 +287,40 @@ router.post('/auth/reset-password', async (req, res, next) => {
     res.status(200).json(successResponse(null, result.message));
   } catch (error) {
     next(mapServiceError(error));
+  }
+});
+
+// GET /api/customer/unsubscribe?token=... — Tautan publik 1-klik berhenti berlangganan email promo
+router.get('/unsubscribe', async (req, res, next) => {
+  try {
+    const token = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    const webUrl = (process.env.WEB_APP_URL || 'http://localhost:3000').trim().replace(/\/+$/, '');
+    if (!token || token.length < 16) {
+      res.status(400).type('html').send(`<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><title>Tautan Tidak Valid - SOJU FnB</title></head><body style="font-family:sans-serif;background:#FAF8FF;padding:40px 16px;text-align:center;color:#131B2E;"><div style="max-width:440px;margin:0 auto;background:#fff;border:1px solid #E2E7FF;border-radius:24px;padding:32px;"><h2>Tautan Tidak Valid</h2><p style="color:#475569;">Tautan berhenti berlangganan tidak valid atau sudah kedaluwarsa.</p><a href="${webUrl}/customer" style="display:inline-block;margin-top:16px;background:#1E3A8A;color:#fff;padding:12px 24px;border-radius:999px;text-decoration:none;font-weight:700;">Kembali ke SOJU FnB</a></div></body></html>`);
+      return;
+    }
+
+    const customer = await prisma.pelanggan.findFirst({
+      where: { unsubscribeToken: token },
+      select: { id: true, nama: true, email: true, promosiDiizinkan: true },
+    });
+
+    if (!customer) {
+      res.status(404).type('html').send(`<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><title>Akun Tidak Ditemukan - SOJU FnB</title></head><body style="font-family:sans-serif;background:#FAF8FF;padding:40px 16px;text-align:center;color:#131B2E;"><div style="max-width:440px;margin:0 auto;background:#fff;border:1px solid #E2E7FF;border-radius:24px;padding:32px;"><h2>Tautan Tidak Ditemukan</h2><p style="color:#475569;">Preferensi email untuk tautan ini tidak ditemukan.</p><a href="${webUrl}/customer" style="display:inline-block;margin-top:16px;background:#1E3A8A;color:#fff;padding:12px 24px;border-radius:999px;text-decoration:none;font-weight:700;">Kembali ke SOJU FnB</a></div></body></html>`);
+      return;
+    }
+
+    if (customer.promosiDiizinkan) {
+      await prisma.pelanggan.update({
+        where: { id: customer.id },
+        data: { promosiDiizinkan: false, promosiBerhentiPada: new Date() },
+      });
+    }
+
+    const safeName = customer.nama.replace(/[<>&"']/g, '');
+    res.status(200).type('html').send(`<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Berhenti Berlangganan - SOJU FnB</title></head><body style="font-family:'Plus Jakarta Sans',sans-serif;background:#FAF8FF;padding:48px 16px;text-align:center;color:#131B2E;"><div style="max-width:460px;margin:0 auto;background:#fff;border:1px solid #D8E2FF;border-radius:24px;padding:36px 28px;"><p style="color:#1565F5;font-weight:800;font-size:22px;margin:0 0 12px;">SOJU FnB</p><h1 style="font-size:22px;margin:0 0 10px;">Berhenti Berlangganan Berhasil</h1><p style="color:#475569;font-size:14.5px;line-height:1.6;">Halo <strong>${safeName}</strong>, Anda tidak akan lagi menerima email broadcast promo dari SOJU FnB. Anda tetap dapat mengaktifkannya kembali kapan saja melalui halaman Profil.</p><a href="${webUrl}/customer" style="display:inline-block;margin-top:20px;background:#1E3A8A;color:#fff;padding:12px 28px;border-radius:999px;text-decoration:none;font-weight:700;font-size:14px;">Kembali ke SOJU FnB</a></div></body></html>`);
+  } catch (error) {
+    next(error);
   }
 });
 
@@ -737,6 +772,79 @@ router.post('/checkout', async (req: CustomerRequest, res: Response, next) => {
       )
     );
   } catch (error) { next(error); }
+});
+
+// GET/POST /api/customer/komplain — Pelanggan dapat melihat & mengirim keluhan terkait pesanan
+router.get('/komplain', async (req: CustomerRequest, res: Response, next) => {
+  try {
+    const complaints = await prisma.komplainPelanggan.findMany({
+      where: { pelangganId: req.customer!.id },
+      include: {
+        pesanan: { select: { id: true, kode: true, total: true } },
+      },
+      orderBy: { dibuatPada: 'desc' },
+      take: 50,
+    });
+    res.json(successResponse(complaints));
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/komplain', async (req: CustomerRequest, res: Response, next) => {
+  try {
+    const judul = typeof req.body?.judul === 'string' ? req.body.judul.trim() : '';
+    const deskripsi = typeof req.body?.deskripsi === 'string' ? req.body.deskripsi.trim() : '';
+    const pesananId = req.body?.pesananId ? Number(req.body.pesananId) : null;
+
+    if (!judul || judul.length < 3) {
+      throw errorResponse('Judul keluhan minimal 3 karakter', 400);
+    }
+    if (!deskripsi || deskripsi.length < 5) {
+      throw errorResponse('Ceritakan keluhan Anda minimal 5 karakter', 400);
+    }
+
+    const customer = await prisma.pelanggan.findUnique({
+      where: { id: req.customer!.id },
+      select: { id: true, nama: true },
+    });
+    if (!customer) throw errorResponse('Akun customer tidak ditemukan', 404);
+
+    if (pesananId !== null) {
+      const order = await prisma.pesananPelanggan.findFirst({
+        where: { id: pesananId, pelangganId: customer.id },
+        select: { id: true },
+      });
+      if (!order) throw errorResponse('Pesanan tidak ditemukan pada akun Anda', 404);
+    }
+
+    const created = await prisma.komplainPelanggan.create({
+      data: {
+        kode: generateComplaintCode(),
+        pelangganId: customer.id,
+        pesananId,
+        judul: judul.slice(0, 150),
+        deskripsi: deskripsi.slice(0, 2000),
+      },
+      include: {
+        pesanan: { select: { id: true, kode: true, total: true } },
+      },
+    });
+
+    void notifyAllStaff({
+      tipe: 'KOMPLAIN_BARU',
+      judul: `Komplain Baru #${created.kode}`,
+      pesan: `${customer.nama}: ${created.judul}`,
+      actionUrl: '/dashboard/customers?tab=complaints',
+      meta: { komplainId: created.id, kode: created.kode },
+    });
+
+    res.status(201).json(
+      successResponse(created, 'Keluhan Anda telah diterima dan akan segera ditangani tim SOJU FnB.')
+    );
+  } catch (error) {
+    next(error);
+  }
 });
 
 export default router;
