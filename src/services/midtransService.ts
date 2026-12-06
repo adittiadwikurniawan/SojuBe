@@ -94,11 +94,14 @@ export const getMidtransEnabledPayments = (): string[] | undefined => {
   return list.length > 0 ? list : undefined;
 };
 
-export const getMidtransCallbackFinishUrl = (): string | undefined => {
+export const getMidtransCallbackFinishUrl = (orderCode?: string): string | undefined => {
   const explicit = (process.env.MIDTRANS_FINISH_URL || '').trim();
   if (explicit) return explicit;
   const webAppUrl = (process.env.WEB_APP_URL || '').trim().replace(/\/+$/, '');
   if (!webAppUrl || !/^https?:\/\//i.test(webAppUrl)) return undefined;
+  if (orderCode && orderCode.trim()) {
+    return `${webAppUrl}/customer/pembayaran/${encodeURIComponent(orderCode.trim())}`;
+  }
   return `${webAppUrl}/dashboard-customer/pesanan`;
 };
 
@@ -309,12 +312,13 @@ export const fetchMidtransTransactionStatus = async (
   }
 
   if (isMidtransMockMode()) {
+    // Jangan pernah auto-settlement pada mode mock agar layar pembayaran selalu menunggu verifikasi nyata.
     return {
       orderId: normalizedOrderId,
-      statusCode: '200',
-      transactionStatus: 'settlement',
+      statusCode: '201',
+      transactionStatus: 'pending',
       fraudStatus: 'accept',
-      paymentType: 'qris',
+      paymentType: 'midtrans_sandbox',
       grossAmount: '0.00',
     };
   }

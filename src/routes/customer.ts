@@ -402,9 +402,17 @@ router.get('/pesanan', async (req: CustomerRequest, res: Response, next) => {
 
 router.get('/pesanan/:id', async (req: CustomerRequest, res: Response, next) => {
   try {
-    const id = Number(req.params.id);
+    const rawParam = String(req.params.id || '').trim();
+    const numericId = Number(rawParam);
+    const where: Prisma.PesananPelangganWhereInput =
+      Number.isInteger(numericId) && numericId > 0
+        ? { id: numericId, pelangganId: req.customer!.id }
+        : {
+            pelangganId: req.customer!.id,
+            OR: [{ kode: rawParam }, { midtransOrderId: rawParam }],
+          };
     const pesanan = await prisma.pesananPelanggan.findFirst({
-      where: { id, pelangganId: req.customer!.id },
+      where,
       include: { item: true },
     });
     if (!pesanan) throw errorResponse('Pesanan tidak ditemukan', 404);
@@ -431,21 +439,40 @@ router.get('/payment-config', (_req: CustomerRequest, res: Response) => {
 
 // POST /api/customer/pesanan/:id/sync-payment
 // Sinkronisasi aktif status pembayaran langsung ke Midtrans Status API (solusi webhook tertunda / lokal).
+// Hanya menandai PAID jika Midtrans benar-benar mengembalikan settlement/capture (tidak pernah auto-lunas).
 router.post('/pesanan/:id/sync-payment', async (req: CustomerRequest, res: Response, next) => {
   try {
-    const id = Number(req.params.id);
-    const silent = req.query.silent === 'true';
-    if (!Number.isInteger(id) || id <= 0) {
+    const rawParam = String(req.params.id || '').trim();
+    const numericId = Number(rawParam);
+    if (!rawParam) {
       throw errorResponse('ID pesanan tidak valid', 400);
     }
+    const where: Prisma.PesananPelangganWhereInput =
+      Number.isInteger(numericId) && numericId > 0
+        ? { id: numericId, pelangganId: req.customer!.id }
+        : {
+            pelangganId: req.customer!.id,
+            OR: [{ kode: rawParam }, { midtransOrderId: rawParam }],
+          };
+
     const existing = await prisma.pesananPelanggan.findFirst({
-      where: { id, pelangganId: req.customer!.id },
+      where,
       include: { item: true },
     });
     if (!existing) throw errorResponse('Pesanan tidak ditemukan', 404);
 
     if (existing.paymentStatus === 'PAID') {
-      res.json(successResponse(existing, 'Pembayaran sudah tercatat Lunas'));
+      res.json(successResponse(existing, 'Pembayaran sudah terverifikasi Lunas via Midtrans.'));
+      return;
+    }
+
+    if (isMidtransMockMode()) {
+      res.json(
+        successResponse(
+          existing,
+          'Menunggu verifikasi Midtrans Sandbox. Pastikan MIDTRANS_SERVER_KEY Sandbox aktif di server untuk menerima status dari Simulator Midtrans.'
+        )
+      );
       return;
     }
 
@@ -454,11 +481,11 @@ router.post('/pesanan/:id/sync-payment', async (req: CustomerRequest, res: Respo
     try {
       remoteStatus = await fetchMidtransTransactionStatus(orderKey);
     } catch (err) {
-      if (silent && err instanceof MidtransServiceError && err.status === 404) {
+      if (err instanceof MidtransServiceError && err.status === 404) {
         res.json(
           successResponse(
             existing,
-            'Menunggu pemilihan metode & penyelesaian pembayaran di Midtrans.'
+            'Belum terdeteksi transaksi di Midtrans. Buka Pembayaran Midtrans → pilih QRIS atau Virtual Account → lalu selesaikan di Midtrans Sandbox Simulator.'
           )
         );
         return;
@@ -479,10 +506,17 @@ router.post('/pesanan/:id/sync-payment', async (req: CustomerRequest, res: Respo
       include: { item: true },
     });
 
+    const txStatusLower = remoteStatus.transactionStatus.toLowerCase();
     const msg =
       refreshed?.paymentStatus === 'PAID'
-        ? 'Pembayaran berhasil terverifikasi Lunas via Midtrans'
-        : `Status pembayaran terbaru: ${remoteStatus.transactionStatus.toUpperCase()}`;
+        ? 'Pembayaran berhasil terverifikasi Lunas via Midtrans!'
+        : txStatusLower === 'pending'
+          ? 'Menunggu verifikasi dari Midtrans Sandbox Simulator (status: PENDING). Setelah klik Bayar di Simulator, halaman ini otomatis menjadi Pembayaran Berhasil.'
+          : txStatusLower === 'expire'
+            ? 'Batas waktu pembayaran Midtrans telah berakhir (Kedaluwarsa).'
+            : txStatusLower === 'cancel' || txStatusLower === 'deny' || txStatusLower === 'failure'
+              ? 'Pembayaran dibatalkan atau ditolak oleh Midtrans.'
+              : `Status pembayaran terbaru: ${remoteStatus.transactionStatus.toUpperCase()}`;
 
     res.json(successResponse(refreshed ?? existing, msg));
   } catch (error) {
@@ -565,7 +599,7 @@ router.post('/checkout', async (req: CustomerRequest, res: Response, next) => {
     const callbackFinishUrl =
       clientSource === 'mobile'
         ? getMidtransMobileCallbackFinishUrl()
-        : getMidtransCallbackFinishUrl();
+        : getMidtransCallbackFinishUrl(kode);
 
     const snapItems = evaluation.resolvedItems.map((item) => ({
       id: String(item.productId),

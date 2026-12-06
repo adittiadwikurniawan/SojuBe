@@ -7,6 +7,8 @@ import {
   assertMidtransKeyMatchesEnvironment,
   computeMidtransSignature,
   createSnapTransaction,
+  fetchMidtransTransactionStatus,
+  getMidtransCallbackFinishUrl,
   getMidtransSnapEndpoint,
   getMidtransStatusEndpoint,
   mapMidtransStatus,
@@ -118,6 +120,29 @@ describe('Midtrans Snap Service & Webhook SHA-512', () => {
       } finally {
         if (prevProd === undefined) delete process.env.MIDTRANS_IS_PRODUCTION;
         else process.env.MIDTRANS_IS_PRODUCTION = prevProd;
+      }
+    });
+
+    it('never auto-settles in mock mode and routes web callbackFinishUrl to dedicated payment verification page', async () => {
+      const status = await fetchMidtransTransactionStatus('PSN-MOCK-PENDING');
+      expect(status.transactionStatus).toBe('pending');
+      expect(mapMidtransStatus(status.transactionStatus, status.fraudStatus)).toBe(
+        StatusPembayaran.PENDING
+      );
+
+      const prevWebUrl = process.env.WEB_APP_URL;
+      const prevFinishUrl = process.env.MIDTRANS_FINISH_URL;
+      try {
+        delete process.env.MIDTRANS_FINISH_URL;
+        process.env.WEB_APP_URL = 'https://soju-web.vercel.app';
+        expect(getMidtransCallbackFinishUrl('PSN-123')).toBe(
+          'https://soju-web.vercel.app/customer/pembayaran/PSN-123'
+        );
+      } finally {
+        if (prevWebUrl === undefined) delete process.env.WEB_APP_URL;
+        else process.env.WEB_APP_URL = prevWebUrl;
+        if (prevFinishUrl === undefined) delete process.env.MIDTRANS_FINISH_URL;
+        else process.env.MIDTRANS_FINISH_URL = prevFinishUrl;
       }
     });
   });
