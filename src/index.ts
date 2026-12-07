@@ -7,6 +7,8 @@ import {
   corsMiddleware,
   globalRateLimiter,
   authRateLimiter,
+  loginFailedLimiter,
+  refreshRateLimiter,
   aiRateLimiter,
 } from './middleware/security';
 import httpLogger from './middleware/httpLogger';
@@ -17,7 +19,6 @@ import productRoutes from './routes/products';
 import productsPublicRoutes from './routes/productsPublic';
 import transactionTypeRoutes from './routes/transactionTypes';
 import transactionRoutes from './routes/transactions';
-import orderRoutes from './routes/orders';
 import reportRoutes from './routes/reports';
 import auditLogRoutes from './routes/auditLog';
 import freeTableRoutes from './routes/freeTables';
@@ -28,7 +29,6 @@ import usersRoutes from './routes/users';
 import customerOrdersAdminRoutes from './routes/customerOrdersAdmin';
 import customersAdminRoutes from './routes/customersAdmin';
 import customerCampaignsAdminRoutes from './routes/customerCampaignsAdmin';
-import complaintsAdminRoutes from './routes/complaintsAdmin';
 import midtransWebhookRoutes from './routes/midtransWebhook';
 import promoRoutes, { publicPromoRoutes } from './routes/promos';
 import posRoutes from './routes/pos';
@@ -41,6 +41,7 @@ import {
   isMidtransMockMode,
   isMidtransProduction,
 } from './services/midtransService';
+import { startMidtransBackgroundPoller } from './services/midtransPollerService';
 import {
   getActiveEmbeddingModel,
   getActiveGenerationModel,
@@ -74,13 +75,23 @@ app.use(globalRateLimiter);
 app.use(express.json({ limit: '7mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-// 6. Rate limiting ketat untuk endpoint sensitif (Auth & AI)
-app.use('/api/v1/auth/login', authRateLimiter);
-app.use('/api/v1/auth/unified-login', authRateLimiter);
+// 6. Rate limiting presisi: login gagal dibatasi 5x/IP+email (10 mnt), terpisah dari /refresh
+app.use('/api/v1/auth/login', loginFailedLimiter);
+app.use('/api/v1/auth/unified-login', loginFailedLimiter);
+app.use('/api/customer/auth/masuk', loginFailedLimiter);
+
+app.use('/api/v1/auth/refresh', refreshRateLimiter);
+app.use('/api/v1/auth/logout', refreshRateLimiter);
+app.use('/api/customer/auth/refresh', refreshRateLimiter);
+app.use('/api/customer/auth/keluar', refreshRateLimiter);
+
 app.use('/api/v1/auth/unified-forgot-password', authRateLimiter);
 app.use('/api/v1/auth/forgot-password', authRateLimiter);
 app.use('/api/v1/auth/reset-password', authRateLimiter);
-app.use('/api/customer/auth', authRateLimiter);
+app.use('/api/customer/auth/daftar', authRateLimiter);
+app.use('/api/customer/auth/lupa-password', authRateLimiter);
+app.use('/api/customer/auth/reset-password', authRateLimiter);
+app.use('/api/customer/auth/kirim-ulang-verifikasi', authRateLimiter);
 app.use('/api/v1/ai', aiRateLimiter);
 
 // Routes
@@ -89,7 +100,6 @@ app.use('/api/v1/dashboard', dashboardRoutes);
 app.use('/api/v1/products', productRoutes);
 app.use('/api/v1/transaction-types', transactionTypeRoutes);
 app.use('/api/v1/transactions', transactionRoutes);
-app.use('/api/v1/orders', orderRoutes);
 app.use('/api/v1/reports', reportRoutes);
 app.use('/api/v1/audit-log', auditLogRoutes);
 app.use('/api/v1/free-tables', freeTableRoutes);
@@ -98,7 +108,6 @@ app.use('/api/v1/users', usersRoutes);
 app.use('/api/v1/customer-orders', customerOrdersAdminRoutes);
 app.use('/api/v1/customers', customersAdminRoutes);
 app.use('/api/v1/customer-campaigns', customerCampaignsAdminRoutes);
-app.use('/api/v1/complaints', complaintsAdminRoutes);
 app.use('/api/v1/notifications', adminNotificationRoutes);
 app.use('/api/v1/promos', promoRoutes);
 app.use('/api/v1/pos', posRoutes);
@@ -162,16 +171,23 @@ app.use((req, res) => {
   });
 });
 
-// 7. Centralized Error Handling: Handler paling akhir untuk menangkap semua unhandled errors
+// 7. Centralized Error Handling: hanya cetak stack trace untuk error server (>= 500)
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
-  if (process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true') {
-    console.error(err);
-  }
   const statusCode =
     err.status || err.statusCode || (err instanceof SyntaxError ? 400 : 500);
+  if (
+    statusCode >= 500 &&
+    process.env.NODE_ENV !== 'test' &&
+    process.env.VITEST !== 'true'
+  ) {
+    console.error(err);
+  }
   res.status(statusCode).json({
     success: false,
-    message: err.message || 'Internal server error',
+    message:
+      statusCode >= 500
+        ? 'Terjadi gangguan pada server kami. Silakan coba beberapa saat lagi.'
+        : err.message || 'Permintaan tidak dapat diproses.',
   });
 });
 
@@ -181,6 +197,7 @@ if (process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true') {
     console.log(
       `[Midtrans] env=${isMidtransProduction() ? 'PRODUCTION' : 'SANDBOX'} mockMode=${isMidtransMockMode()} keyLoaded=${Boolean(getMidtransServerKey())}`
     );
+    startMidtransBackgroundPoller();
     const aiProvider = resolveAiProvider();
     const aiModel = getActiveGenerationModel(aiProvider);
     const aiEmbeddingModel = getActiveEmbeddingModel(aiProvider);

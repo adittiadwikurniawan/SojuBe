@@ -4,8 +4,35 @@ import defaultGeminiClient, { type GeminiClient } from './geminiClient';
 
 export const DEFAULT_TOP_K = 3;
 export const MAX_TOP_K = 3;
-export const DEFAULT_SIMILARITY_THRESHOLD = 0.55;
+export const DEFAULT_SIMILARITY_THRESHOLD = 0.68;
+export const LEXICAL_GUARD_UPPER_BOUND = 0.76;
 export const DEFAULT_SNIPPET_MAX_LENGTH = 240;
+
+const LEXICAL_STOPWORDS = new Set<string>([
+  'apa', 'itu', 'ini', 'yang', 'dan', 'atau', 'untuk', 'dengan', 'pada', 'dari',
+  'adalah', 'cara', 'bagaimana', 'kapan', 'dimana', 'siapa', 'kenapa', 'mengapa',
+  'bisa', 'dapat', 'tidak', 'bukan', 'akan', 'sudah', 'belum', 'kalau', 'jika',
+  'saya', 'aku', 'kamu', 'anda', 'kami', 'kita', 'mereka', 'tolong', 'jelaskan',
+  'sebutkan', 'berikan', 'tentang', 'soal', 'dong', 'nih', 'sih', 'yah', 'kok',
+  'the', 'what', 'how', 'why', 'when', 'where', 'who', 'can', 'does', 'are', 'for', 'with',
+]);
+
+export function extractMeaningfulKeywords(text: string): string[] {
+  const tokens = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 3 && !LEXICAL_STOPWORDS.has(t));
+  return [...new Set(tokens)];
+}
+
+export function hasLexicalOverlap(query: string, title: string, content: string): boolean {
+  const keywords = extractMeaningfulKeywords(query);
+  if (keywords.length === 0) return true;
+  const haystack = `${title} ${content}`.toLowerCase();
+  return keywords.some((kw) => haystack.includes(kw));
+}
 
 export const VALID_CALLER_ROLES: readonly PeranPengguna[] = ['ADMIN', 'SUPER_ADMIN'] as const;
 
@@ -338,7 +365,7 @@ export function createVectorRetriever(deps: VectorRetrieverDependencies = {}) {
       };
     }
 
-    // 3. Score eligible chunks by cosine similarity and apply threshold cutoff
+    // 3. Score eligible chunks by cosine similarity and apply threshold + lexical gray-zone guard
     const scored: Array<{
       chunk: AiChunkWithDocumentRecord;
       rawScore: number;
@@ -352,13 +379,20 @@ export function createVectorRetriever(deps: VectorRetrieverDependencies = {}) {
       }
 
       const rawScore = cosineSimilarity(queryEmbedding, chunkVector);
-      if (rawScore >= threshold) {
-        scored.push({
-          chunk,
-          rawScore,
-          score: roundScore(rawScore),
-        });
+      if (rawScore < threshold) {
+        continue;
       }
+      if (
+        rawScore < LEXICAL_GUARD_UPPER_BOUND &&
+        !hasLexicalOverlap(normalizedQuery, chunk.document.title, chunk.content)
+      ) {
+        continue;
+      }
+      scored.push({
+        chunk,
+        rawScore,
+        score: roundScore(rawScore),
+      });
     }
 
     // 4. Rank descending by score (deterministic tie-breakers) and cap at topK (max 3)

@@ -16,6 +16,7 @@ import {
 import { AksiLog } from '@prisma/client';
 
 const router = Router();
+const MAX_PRICE_IDR = 999_999_999;
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -76,13 +77,8 @@ const PRODUCT_SAFE_SELECT = {
       id: true,
       produkId: true,
       namaVarian: true,
-      sku: true,
       harga: true,
       hargaMinimum: true,
-      stok: true,
-      stokMinimum: true,
-      beratGram: true,
-      expiredPada: true,
       aktif: true,
     },
   },
@@ -178,7 +174,12 @@ router.post('/', authorizeRoles('SUPER_ADMIN'), optionalImageUpload, async (req:
     const s3Enabled = isS3Configured();
 
     if (!finalNama) {
-      throw errorResponse('namaBarang (nama_barang) is required');
+      throw errorResponse('Nama produk wajib diisi.', 400);
+    }
+
+    const parsedBaseHarga = Number((hargaDefault ?? harga_default) ?? 0);
+    if (!Number.isFinite(parsedBaseHarga) || parsedBaseHarga < 0 || parsedBaseHarga > MAX_PRICE_IDR) {
+      throw errorResponse(`Harga produk harus antara Rp 0 hingga Rp ${MAX_PRICE_IDR.toLocaleString('id-ID')}.`, 400);
     }
 
     const plainGambar = !image && typeof gambar === 'string' && gambar ? gambar : null;
@@ -199,7 +200,7 @@ router.post('/', authorizeRoles('SUPER_ADMIN'), optionalImageUpload, async (req:
         namaBarang: finalNama,
         varian,
         satuan: satuan || 'pcs',
-        hargaDefault: (hargaDefault ?? harga_default) || 0,
+        hargaDefault: parsedBaseHarga,
         gambar: image ? null : plainGambar ?? plainGambarUrl,
         gambarUrl: image ? null : plainGambarUrl,
         gambarNama: image ? cleanImageName(gambarNama ?? fileName) : null,
@@ -296,7 +297,11 @@ router.put('/:id', optionalImageUpload, async (req: AuthRequest, res: Response, 
     if (varian !== undefined) updateData.varian = varian;
     if (satuan !== undefined) updateData.satuan = satuan;
     if (req.user?.role !== 'ADMIN' && (hargaDefault !== undefined || harga_default !== undefined)) {
-      updateData.hargaDefault = hargaDefault ?? harga_default;
+      const parsedUpdateHarga = Number(hargaDefault ?? harga_default);
+      if (!Number.isFinite(parsedUpdateHarga) || parsedUpdateHarga < 0 || parsedUpdateHarga > MAX_PRICE_IDR) {
+        throw errorResponse(`Harga produk harus antara Rp 0 hingga Rp ${MAX_PRICE_IDR.toLocaleString('id-ID')}.`, 400);
+      }
+      updateData.hargaDefault = parsedUpdateHarga;
     }
 
     if (req.file || gambar !== undefined) {
@@ -448,23 +453,20 @@ router.post('/:id/variants', authorizeRoles('SUPER_ADMIN'), async (req: AuthRequ
     const hargaMinimum =
       req.body?.hargaMinimum !== undefined ? Number(req.body.hargaMinimum) : Math.round(harga * 0.8);
 
-    if (!namaVarian) throw errorResponse('Nama varian wajib diisi', 400);
-    if (!Number.isFinite(harga) || harga < 0) throw errorResponse('Harga varian tidak valid', 400);
+    if (!namaVarian) throw errorResponse('Nama varian wajib diisi.', 400);
+    if (!Number.isFinite(harga) || harga < 0 || harga > 999_999_999) {
+      throw errorResponse('Harga varian harus antara Rp 0 hingga Rp 999.999.999.', 400);
+    }
     if (!Number.isFinite(hargaMinimum) || hargaMinimum < 0 || hargaMinimum > harga) {
-      throw errorResponse('Harga minimum harus antara Rp 0 dan harga jual varian', 400);
+      throw errorResponse('Batas harga terendah harus antara Rp 0 dan harga jual varian.', 400);
     }
 
     const created = await prisma.produkVarian.create({
       data: {
         produkId,
         namaVarian,
-        sku: typeof req.body?.sku === 'string' && req.body.sku.trim() ? req.body.sku.trim() : null,
         harga,
         hargaMinimum,
-        stok: Math.max(0, Math.floor(Number(req.body?.stok) || 0)),
-        stokMinimum: Math.max(0, Math.floor(Number(req.body?.stokMinimum) || 5)),
-        beratGram: req.body?.beratGram ? Math.max(0, Math.floor(Number(req.body.beratGram))) : null,
-        expiredPada: req.body?.expiredPada ? new Date(req.body.expiredPada) : null,
         aktif: req.body?.aktif !== false,
       },
     });
@@ -515,8 +517,8 @@ router.put('/:id/variants/:variantId', async (req: AuthRequest, res: Response, n
 
     const finalHarga = nextHarga !== undefined ? nextHarga : Number(existing.harga);
     const finalMin = nextMin !== undefined ? nextMin : Number(existing.hargaMinimum);
-    if (finalHarga < 0 || finalMin < 0 || finalMin > finalHarga) {
-      throw errorResponse('Harga minimum tidak boleh melebihi harga jual varian', 400);
+    if (finalHarga < 0 || finalHarga > 999_999_999 || finalMin < 0 || finalMin > finalHarga) {
+      throw errorResponse('Batas harga terendah harus antara Rp 0 dan harga jual varian (maks Rp 999.999.999).', 400);
     }
 
     const updated = await prisma.produkVarian.update({
@@ -525,76 +527,13 @@ router.put('/:id/variants/:variantId', async (req: AuthRequest, res: Response, n
         ...(typeof req.body?.namaVarian === 'string' && req.body.namaVarian.trim()
           ? { namaVarian: req.body.namaVarian.trim() }
           : {}),
-        ...(req.body?.sku !== undefined
-          ? { sku: typeof req.body.sku === 'string' && req.body.sku.trim() ? req.body.sku.trim() : null }
-          : {}),
         ...(isSuperAdmin && nextHarga !== undefined ? { harga: nextHarga } : {}),
         ...(isSuperAdmin && nextMin !== undefined ? { hargaMinimum: nextMin } : {}),
-        ...(req.body?.stok !== undefined ? { stok: Math.max(0, Math.floor(Number(req.body.stok) || 0)) } : {}),
-        ...(req.body?.stokMinimum !== undefined
-          ? { stokMinimum: Math.max(0, Math.floor(Number(req.body.stokMinimum) || 0)) }
-          : {}),
-        ...(req.body?.beratGram !== undefined
-          ? { beratGram: req.body.beratGram ? Math.max(0, Math.floor(Number(req.body.beratGram))) : null }
-          : {}),
-        ...(req.body?.expiredPada !== undefined
-          ? { expiredPada: req.body.expiredPada ? new Date(req.body.expiredPada) : null }
-          : {}),
         ...(req.body?.aktif !== undefined ? { aktif: Boolean(req.body.aktif) } : {}),
       },
     });
 
     await syncProductVariantString(produkId);
-    res.json(
-      successResponse({
-        ...updated,
-        harga: Number(updated.harga),
-        hargaMinimum: Number(updated.hargaMinimum),
-      })
-    );
-  } catch (error) {
-    next(error);
-  }
-});
-
-// PATCH /products/:id/variants/:variantId/stock — penyesuaian stok cepat (ADMIN + SUPER_ADMIN)
-router.patch('/:id/variants/:variantId/stock', async (req: AuthRequest, res: Response, next) => {
-  try {
-    const produkId = parseInt(String(req.params.id), 10);
-    const variantId = parseInt(String(req.params.variantId), 10);
-    const existing = await prisma.produkVarian.findFirst({
-      where: { id: variantId, produkId },
-    });
-    if (!existing) throw errorResponse('Varian produk tidak ditemukan', 404);
-
-    let nextStok = existing.stok;
-    if (req.body?.delta !== undefined) {
-      nextStok = Math.max(0, existing.stok + Math.floor(Number(req.body.delta) || 0));
-    } else if (req.body?.stok !== undefined) {
-      nextStok = Math.max(0, Math.floor(Number(req.body.stok) || 0));
-    } else {
-      throw errorResponse('Nilai stok atau delta wajib diisi', 400);
-    }
-
-    const updated = await prisma.produkVarian.update({
-      where: { id: variantId },
-      data: {
-        stok: nextStok,
-        ...(req.body?.expiredPada !== undefined
-          ? { expiredPada: req.body.expiredPada ? new Date(req.body.expiredPada) : null }
-          : {}),
-      },
-    });
-
-    await logManualAction(
-      req.user!.id,
-      'produk_varian',
-      AksiLog.UBAH,
-      updated.namaVarian,
-      `Stok varian ${updated.namaVarian} diubah: ${existing.stok} -> ${nextStok}`,
-      updated.id
-    );
-
     res.json(
       successResponse({
         ...updated,

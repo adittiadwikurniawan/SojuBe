@@ -15,7 +15,6 @@ import {
 } from '../services/sessionService';
 import {
   clearAdminAuthCookies,
-  clearCustomerAuthCookies,
   getAdminRefreshTokenFromRequest,
   setAdminAuthCookies,
   setCustomerAuthCookies,
@@ -77,7 +76,7 @@ router.post('/unified-login', async (req: Request, res: Response, next) => {
           ipAddress,
         });
 
-        clearCustomerAuthCookies(res);
+        // Pertahankan cookie customer agar tab Admin dan Pelanggan tidak saling logout
         setAdminAuthCookies(res, {
           accessToken: token,
           refreshToken: session.refreshToken,
@@ -111,7 +110,7 @@ router.post('/unified-login', async (req: Request, res: Response, next) => {
       ipAddress,
     });
 
-    clearAdminAuthCookies(res);
+    // Pertahankan cookie admin agar tab Pelanggan dan Admin tidak saling logout
     setCustomerAuthCookies(res, {
       accessToken: customerResult.token,
       refreshToken: customerResult.refreshToken,
@@ -215,7 +214,7 @@ router.post('/unified-forgot-password', async (req: Request, res: Response, next
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
 
     if (!email || !EMAIL_REGEX.test(email)) {
-      throw errorResponse('Format email tidak valid', 400);
+      throw errorResponse('Format email tidak valid (contoh: nama@domain.com).', 400);
     }
 
     const staff = await prisma.pengguna.findUnique({
@@ -243,7 +242,7 @@ router.post('/unified-forgot-password', async (req: Request, res: Response, next
     res.status(200).json(
       successResponse(
         null,
-        'Jika email terdaftar dan aktif, tautan reset password telah dikirim ke email Anda.'
+        'Jika email tersebut terdaftar di sistem kami, kami telah mengirimkan tautan untuk mengatur ulang password Anda.'
       )
     );
   } catch (error) {
@@ -261,7 +260,7 @@ router.post('/forgot-password', async (req: Request, res: Response, next) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
 
     if (!email || !EMAIL_REGEX.test(email)) {
-      throw errorResponse('Format email tidak valid', 400);
+      throw errorResponse('Format email tidak valid (contoh: nama@domain.com).', 400);
     }
 
     const result = await requestPasswordReset(email);

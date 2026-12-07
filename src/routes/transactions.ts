@@ -7,6 +7,7 @@ import { AksiLog, SumberInput } from '@prisma/client';
 import { generateReadableTransactionCode } from '../utils/transactionCode';
 
 const router = Router();
+const MAX_NOMINAL_IDR = 999_999_999;
 
 router.use(authenticate, authorizeRoles('ADMIN', 'SUPER_ADMIN'));
 
@@ -155,8 +156,11 @@ router.post('/', async (req: AuthRequest, res: Response, next) => {
 
     const jTrxId = jenis_transaksi_id || transaction_type_id;
     const finalNominal = Number(nominal);
-    if (!tanggal || !jTrxId || !finalNominal) {
-      throw errorResponse('tanggal, jenis_transaksi_id, dan nominal wajib diisi');
+    if (!tanggal || !jTrxId || !Number.isFinite(finalNominal) || finalNominal <= 0) {
+      throw errorResponse('Tanggal, jenis transaksi, dan nominal valid wajib diisi', 400);
+    }
+    if (finalNominal > MAX_NOMINAL_IDR) {
+      throw errorResponse(`Nominal maksimal adalah Rp ${MAX_NOMINAL_IDR.toLocaleString('id-ID')}`, 400);
     }
 
     const entri = await createEntriTransaksi({
@@ -203,7 +207,16 @@ router.put('/:id', async (req: AuthRequest, res: Response, next) => {
     if (tanggal !== undefined) data.tanggal = new Date(tanggal);
     if ((detail ?? keterangan) !== undefined) data.detail = detail ?? keterangan;
     if ((jenisKas ?? jenis_kas) !== undefined) data.jenisKas = jenisKas ?? jenis_kas;
-    if (nominal !== undefined) data.nominal = Number(nominal);
+    if (nominal !== undefined) {
+      const parsedNominal = Number(nominal);
+      if (!Number.isFinite(parsedNominal) || parsedNominal <= 0) {
+        throw errorResponse('Nominal transaksi harus lebih dari Rp 0', 400);
+      }
+      if (parsedNominal > MAX_NOMINAL_IDR) {
+        throw errorResponse(`Nominal maksimal adalah Rp ${MAX_NOMINAL_IDR.toLocaleString('id-ID')}`, 400);
+      }
+      data.nominal = parsedNominal;
+    }
     if (debit !== undefined) data.debit = debit;
     if (kredit !== undefined) data.kredit = kredit;
     if ((customData ?? custom_data) !== undefined) data.customData = customData ?? custom_data;

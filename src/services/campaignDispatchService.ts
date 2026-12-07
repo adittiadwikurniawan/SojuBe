@@ -132,6 +132,7 @@ export async function dispatchCampaignBroadcast(params: {
     channel === ChannelKampanye.EMAIL || channel === ChannelKampanye.EMAIL_DAN_PUSH;
   const shouldSendPush =
     channel === ChannelKampanye.PUSH || channel === ChannelKampanye.EMAIL_DAN_PUSH;
+  const isWhatsappQueue = channel === ChannelKampanye.WHATSAPP;
 
   let totalTerkirim = 0;
   let totalGagal = 0;
@@ -185,6 +186,16 @@ export async function dispatchCampaignBroadcast(params: {
             deliveryOk = true;
           } catch (err: any) {
             errors.push(`Push: ${err?.message || 'Gagal kirim notifikasi'}`);
+          }
+        }
+
+        if (isWhatsappQueue) {
+          const digits = String(recipient.noTelepon || '').replace(/[^0-9]/g, '');
+          if (digits.length >= 9) {
+            deliveryOk = true;
+            messageId = 'wa-queue';
+          } else {
+            errors.push('WhatsApp: Nomor telepon pelanggan tidak valid');
           }
         }
 

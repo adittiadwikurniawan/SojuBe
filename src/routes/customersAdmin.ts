@@ -17,13 +17,7 @@ import { errorResponse, successResponse } from '../utils/response';
 const router = Router();
 router.use(authenticate, authorizeRoles('ADMIN', 'SUPER_ADMIN'));
 
-const VALID_SEGMENS = new Set<string>([
-  'SETIA',
-  'RUTIN',
-  'BARU',
-  'LAMA_TIDAK_ORDER',
-  'PROSPEK',
-]);
+const VALID_SEGMENS = new Set<string>(['AKTIF', 'PERLU_FOLLOW_UP']);
 
 async function loadEnrichedCustomers(params: {
   q?: string;
@@ -67,10 +61,9 @@ async function loadEnrichedCustomers(params: {
       promosiDiizinkan: true,
       catatanCrm: true,
       tags: true,
-      tanggalLahir: true,
       dibuatPada: true,
       terakhirMasukPada: true,
-      _count: { select: { pesanan: true, komplain: true } },
+      _count: { select: { pesanan: true } },
       pesanan: {
         orderBy: { dibuatPada: 'desc' },
         select: {
@@ -109,7 +102,6 @@ async function loadEnrichedCustomers(params: {
       promosiDiizinkan: c.promosiDiizinkan,
       catatanCrm: c.catatanCrm ?? '',
       tags,
-      tanggalLahir: c.tanggalLahir,
       dibuatPada: c.dibuatPada,
       terakhirMasukPada: c.terakhirMasukPada,
       _count: c._count,
@@ -123,9 +115,18 @@ async function loadEnrichedCustomers(params: {
     };
   });
 
-  if (params.segmen && VALID_SEGMENS.has(params.segmen.toUpperCase())) {
-    const targetSeg = params.segmen.toUpperCase() as CustomerSegmentCode;
-    enriched = enriched.filter((c) => c.segmen === targetSeg);
+  if (params.segmen) {
+    const upper = params.segmen.trim().toUpperCase();
+    const mapped =
+      upper === 'PELANGGAN_AKTIF'
+        ? 'AKTIF'
+        : upper === 'LAMA_TIDAK_ORDER' || upper === 'PROSPEK'
+          ? 'PERLU_FOLLOW_UP'
+          : upper;
+    if (VALID_SEGMENS.has(mapped)) {
+      const targetSeg = mapped as CustomerSegmentCode;
+      enriched = enriched.filter((c) => c.segmen === targetSeg);
+    }
   }
 
   if (params.tag && params.tag.trim()) {
@@ -146,38 +147,29 @@ async function loadEnrichedCustomers(params: {
 
 router.get('/summary', async (_req: AuthRequest, res: Response, next) => {
   try {
-    const [total, aktif, nonaktif, promosiDiizinkan, allCustomers, komplainTerbuka] =
-      await Promise.all([
-        prisma.pelanggan.count(),
-        prisma.pelanggan.count({ where: { aktif: true } }),
-        prisma.pelanggan.count({ where: { aktif: false } }),
-        prisma.pelanggan.count({ where: { promosiDiizinkan: true, aktif: true } }),
-        prisma.pelanggan.findMany({
-          select: {
-            dibuatPada: true,
-            pesanan: {
-              select: {
-                total: true,
-                status: true,
-                paymentStatus: true,
-                dibuatPada: true,
-              },
+    const [total, aktif, nonaktif, promosiDiizinkan, allCustomers] = await Promise.all([
+      prisma.pelanggan.count(),
+      prisma.pelanggan.count({ where: { aktif: true } }),
+      prisma.pelanggan.count({ where: { aktif: false } }),
+      prisma.pelanggan.count({ where: { promosiDiizinkan: true, aktif: true } }),
+      prisma.pelanggan.findMany({
+        select: {
+          dibuatPada: true,
+          pesanan: {
+            select: {
+              total: true,
+              status: true,
+              paymentStatus: true,
+              dibuatPada: true,
             },
           },
-        }),
-        prisma.komplainPelanggan
-          ? prisma.komplainPelanggan.count({
-              where: { status: { in: ['BARU', 'DIPROSES'] } },
-            })
-          : Promise.resolve(0),
-      ]);
+        },
+      }),
+    ]);
 
     const now = new Date();
-    let setia = 0;
-    let rutin = 0;
-    let lamaTidakOrder = 0;
-    let baru = 0;
-    let prospek = 0;
+    let pelangganAktif = 0;
+    let perluFollowUp = 0;
     let omzetPelanggan = 0;
     let customersWithOrders = 0;
     let repeatCustomers = 0;
@@ -191,11 +183,8 @@ router.get('/summary', async (_req: AuthRequest, res: Response, next) => {
       omzetPelanggan += m.totalBelanja;
       if (m.totalPesananSelesai >= 1) customersWithOrders += 1;
       if (m.totalPesananSelesai >= 2) repeatCustomers += 1;
-      if (m.segmen === 'SETIA') setia += 1;
-      else if (m.segmen === 'RUTIN') rutin += 1;
-      else if (m.segmen === 'LAMA_TIDAK_ORDER') lamaTidakOrder += 1;
-      else if (m.segmen === 'BARU') baru += 1;
-      else prospek += 1;
+      if (m.segmen === 'AKTIF') pelangganAktif += 1;
+      else perluFollowUp += 1;
     }
 
     const repeatRatePct =
@@ -209,14 +198,10 @@ router.get('/summary', async (_req: AuthRequest, res: Response, next) => {
         aktif,
         nonaktif,
         promosiDiizinkan,
-        setia,
-        rutin,
-        lamaTidakOrder,
-        baru,
-        prospek,
+        pelangganAktif,
+        perluFollowUp,
         repeatRatePct,
         omzetPelanggan,
-        komplainTerbuka,
       })
     );
   } catch (error) {
@@ -224,7 +209,7 @@ router.get('/summary', async (_req: AuthRequest, res: Response, next) => {
   }
 });
 
-// GET /api/v1/customers/export — Unduh Excel (.xlsx) data pelanggan 360° terfilter
+// GET /api/v1/customers/export — Unduh Excel (.xlsx) data pelanggan terfilter
 router.get('/export', async (req: AuthRequest, res: Response, next) => {
   try {
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
@@ -241,8 +226,6 @@ router.get('/export', async (req: AuthRequest, res: Response, next) => {
       Email: c.email,
       'No. WhatsApp': c.noTelepon,
       'Status Pelanggan': c.segmenLabel || CUSTOMER_SEGMENT_LABELS[c.segmen],
-      'Level Member': c.levelMember,
-      'Estimasi Poin': c.poinEstimasi,
       'Total Pesanan': c._count?.pesanan ?? 0,
       'Total Belanja (Rp)': c.totalBelanja,
       'Rata-Rata Order (Rp)': c.rataRataOrder,
@@ -256,9 +239,7 @@ router.get('/export', async (req: AuthRequest, res: Response, next) => {
 
     const workbook = XLSX.utils.book_new();
     const worksheet = XLSX.utils.json_to_sheet(
-      rows.length > 0
-        ? rows
-        : [{ Info: 'Belum ada data pelanggan sesuai filter.' }]
+      rows.length > 0 ? rows : [{ Info: 'Belum ada data pelanggan sesuai filter.' }]
     );
     XLSX.utils.book_append_sheet(workbook, worksheet, 'Pelanggan SOJU');
 
@@ -352,23 +333,14 @@ router.get('/:id', async (req: AuthRequest, res: Response, next) => {
         promosiBerhentiPada: true,
         catatanCrm: true,
         tags: true,
-        tanggalLahir: true,
         dibuatPada: true,
         diubahPada: true,
         terakhirMasukPada: true,
-        _count: { select: { pesanan: true, komplain: true } },
+        _count: { select: { pesanan: true } },
         pesanan: {
           take: 100,
           orderBy: { dibuatPada: 'desc' },
           include: { item: true },
-        },
-        komplain: {
-          take: 50,
-          orderBy: { dibuatPada: 'desc' },
-          include: {
-            penangan: { select: { id: true, nama: true } },
-            pesanan: { select: { id: true, kode: true } },
-          },
         },
       },
     });
@@ -417,18 +389,6 @@ router.patch('/:id/crm', async (req: AuthRequest, res: Response, next) => {
       updateData.tags = cleanTags;
     }
 
-    if (req.body?.tanggalLahir !== undefined) {
-      if (req.body.tanggalLahir === null || req.body.tanggalLahir === '') {
-        updateData.tanggalLahir = null;
-      } else {
-        const parsedDate = new Date(String(req.body.tanggalLahir));
-        if (Number.isNaN(parsedDate.getTime())) {
-          throw errorResponse('Format tanggal lahir tidak valid', 400);
-        }
-        updateData.tanggalLahir = parsedDate;
-      }
-    }
-
     const updated = await prisma.pelanggan.update({
       where: { id },
       data: updateData,
@@ -438,7 +398,6 @@ router.patch('/:id/crm', async (req: AuthRequest, res: Response, next) => {
         email: true,
         catatanCrm: true,
         tags: true,
-        tanggalLahir: true,
       },
     });
 
@@ -460,7 +419,7 @@ router.patch('/:id/crm', async (req: AuthRequest, res: Response, next) => {
           catatanCrm: updated.catatanCrm ?? '',
           tags: parseCustomerTags(updated.tags),
         },
-        'Profil CRM pelanggan berhasil diperbarui'
+        'Profil pelanggan berhasil diperbarui'
       )
     );
   } catch (error) {

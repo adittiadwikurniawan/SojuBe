@@ -28,9 +28,7 @@ const PUBLIC_PRODUCT_SELECT = {
       namaVarian: true,
       harga: true,
       hargaMinimum: true,
-      stok: true,
-      stokMinimum: true,
-      beratGram: true,
+      aktif: true,
     },
   },
 };

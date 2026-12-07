@@ -31,8 +31,24 @@ export class CustomerAuthServiceError extends Error {
 
 export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+export const STRONG_PASSWORD_RULES = {
+  minLength: 8,
+  hasUpper: /[A-Z]/,
+  hasNumber: /\d/,
+  hasSymbol: /[^A-Za-z0-9]/,
+};
+
+export const isStrongPassword = (password: string): boolean =>
+  password.length >= STRONG_PASSWORD_RULES.minLength &&
+  STRONG_PASSWORD_RULES.hasUpper.test(password) &&
+  STRONG_PASSWORD_RULES.hasNumber.test(password) &&
+  STRONG_PASSWORD_RULES.hasSymbol.test(password);
+
+export const UNIFIED_LOGIN_ERROR_MESSAGE =
+  'Email atau password yang Anda masukkan salah.';
+
 export const GENERIC_CUSTOMER_FORGOT_PASSWORD_MESSAGE =
-  'Jika email terdaftar dan aktif, tautan reset password telah dikirim ke email Anda.';
+  'Jika email tersebut terdaftar di sistem kami, kami telah mengirimkan tautan untuk mengatur ulang password Anda.';
 
 export const GENERIC_RESEND_VERIFICATION_MESSAGE =
   'Jika email terdaftar dan belum terverifikasi, tautan verifikasi baru telah dikirim ke email Anda.';
@@ -116,16 +132,28 @@ export const registerCustomer = async (params: RegisterCustomerParams) => {
   const password = typeof params.password === 'string' ? params.password : '';
   const promosiDiizinkan = params.promosiDiizinkan === true;
 
-  if (!nama || !email || !noTelepon || !alamat || password.length < 8) {
+  if (!nama || !email || !noTelepon || !alamat || !password) {
     throw new CustomerAuthServiceError(
       'INVALID_INPUT',
-      'Nama, email, nomor telepon, alamat, dan password minimal 8 karakter wajib diisi',
+      'Nama, email, nomor telepon, alamat, dan password wajib diisi.',
       400
     );
   }
 
   if (!EMAIL_REGEX.test(email)) {
-    throw new CustomerAuthServiceError('INVALID_INPUT', 'Format email tidak valid', 400);
+    throw new CustomerAuthServiceError(
+      'INVALID_INPUT',
+      'Format email tidak valid (contoh: nama@domain.com).',
+      400
+    );
+  }
+
+  if (!isStrongPassword(password)) {
+    throw new CustomerAuthServiceError(
+      'INVALID_PASSWORD',
+      'Password minimal 8 karakter serta mengandung huruf besar, angka, dan simbol.',
+      400
+    );
   }
 
   const existing = await prisma.pelanggan.findUnique({
@@ -134,7 +162,11 @@ export const registerCustomer = async (params: RegisterCustomerParams) => {
   });
 
   if (existing) {
-    throw new CustomerAuthServiceError('EMAIL_ALREADY_EXISTS', 'Email sudah terdaftar', 409);
+    throw new CustomerAuthServiceError(
+      'EMAIL_ALREADY_EXISTS',
+      'Email ini sudah terdaftar. Silakan masuk atau gunakan fitur lupa password.',
+      409
+    );
   }
 
   const passwordHash = await bcrypt.hash(password, 10);
@@ -188,7 +220,7 @@ export const loginCustomer = async (params: LoginCustomerParams) => {
   });
 
   if (!customer || !(await bcrypt.compare(password, customer.passwordHash))) {
-    throw new CustomerAuthServiceError('INVALID_CREDENTIALS', 'Email atau password salah', 401);
+    throw new CustomerAuthServiceError('INVALID_CREDENTIALS', UNIFIED_LOGIN_ERROR_MESSAGE, 401);
   }
 
   if (!customer.aktif) {
@@ -282,7 +314,11 @@ export const resendCustomerVerification = async (
   const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
 
   if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
-    throw new CustomerAuthServiceError('INVALID_INPUT', 'Format email tidak valid', 400);
+    throw new CustomerAuthServiceError(
+      'INVALID_INPUT',
+      'Format email tidak valid (contoh: nama@domain.com).',
+      400
+    );
   }
 
   const customer = await prisma.pelanggan.findUnique({
@@ -321,7 +357,11 @@ export const requestCustomerPasswordReset = async (email: string) => {
   const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
 
   if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
-    throw new CustomerAuthServiceError('INVALID_INPUT', 'Format email tidak valid', 400);
+    throw new CustomerAuthServiceError(
+      'INVALID_INPUT',
+      'Format email tidak valid (contoh: nama@domain.com).',
+      400
+    );
   }
 
   const customer = await prisma.pelanggan.findUnique({

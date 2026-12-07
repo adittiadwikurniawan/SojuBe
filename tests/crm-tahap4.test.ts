@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
-import { Prisma, StatusKampanyePelanggan, StatusKomplain } from '@prisma/client';
+import { Prisma, StatusKampanyePelanggan } from '@prisma/client';
 
 const { prismaMock } = vi.hoisted(() => ({
   prismaMock: {
@@ -23,13 +23,6 @@ const { prismaMock } = vi.hoisted(() => ({
       delete: vi.fn(),
     },
     logPengirimanKampanye: { create: vi.fn(), findMany: vi.fn() },
-    komplainPelanggan: {
-      findMany: vi.fn(),
-      findUnique: vi.fn(),
-      count: vi.fn(),
-      create: vi.fn(),
-      update: vi.fn(),
-    },
     notifikasi: { create: vi.fn(), createMany: vi.fn() },
     pushSubscription: { findMany: vi.fn() },
     logAudit: { create: vi.fn() },
@@ -45,10 +38,8 @@ import { renderCampaignTemplate } from '../src/services/campaignDispatchService'
 const JWT_SECRET = process.env.JWT_SECRET || 'test-secret-key';
 const makeAdminToken = (id = 1, email = 'owner@soju.test') =>
   jwt.sign({ id, email }, JWT_SECRET, { expiresIn: '1h' });
-const makeCustomerToken = (id = 10, email = 'rani@soju.test') =>
-  jwt.sign({ id, email, type: 'customer' }, JWT_SECRET, { expiresIn: '1h' });
 
-describe('Tahap 4 — CRM 360°, Komplain Pelanggan & Broadcast Kampanye', () => {
+describe('Tahap 4 — CRM 360° & Broadcast Kampanye (v3.1 Simplified)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     delete process.env.BREVO_API_KEY;
@@ -62,11 +53,11 @@ describe('Tahap 4 — CRM 360°, Komplain Pelanggan & Broadcast Kampanye', () =>
     prismaMock.notifikasi.createMany.mockResolvedValue({ count: 0 });
   });
 
-  it('computes Profil 360° metrics: Gold/Silver/Bronze, Poin 1/Rp10.000, Menu Favorit, and Auto-Segments', () => {
+  it('computes Profil 360° metrics: AKTIF (<= 30 hari) vs PERLU_FOLLOW_UP and Menu Favorit', () => {
     const now = new Date('2026-12-06T10:00:00Z');
 
-    // Gold / Pelanggan Setia
-    const gold = computeCustomerProfile360({
+    // Pelanggan Aktif (pesan <= 30 hari terakhir)
+    const aktif = computeCustomerProfile360({
       dibuatPada: new Date('2026-06-01T00:00:00Z'),
       now,
       pesanan: [
@@ -89,13 +80,12 @@ describe('Tahap 4 — CRM 360°, Komplain Pelanggan & Broadcast Kampanye', () =>
         },
       ],
     });
-    expect(gold.totalBelanja).toBe(1550000);
-    expect(gold.levelMember).toBe('Gold');
-    expect(gold.poinEstimasi).toBe(155);
-    expect(gold.segmen).toBe('SETIA');
-    expect(gold.menuFavorit[0]).toBe('Dimsum Ayam');
+    expect(aktif.totalBelanja).toBe(1550000);
+    expect(aktif.segmen).toBe('AKTIF');
+    expect(aktif.segmenLabel).toBe('Pelanggan Aktif');
+    expect(aktif.menuFavorit[0]).toBe('Dimsum Ayam');
 
-    // Lama Tidak Order (> 45 hari)
+    // Perlu Follow-Up (> 30 hari tidak order)
     const dormant = computeCustomerProfile360({
       dibuatPada: new Date('2026-05-01T00:00:00Z'),
       now,
@@ -109,8 +99,8 @@ describe('Tahap 4 — CRM 360°, Komplain Pelanggan & Broadcast Kampanye', () =>
         },
       ],
     });
-    expect(dormant.segmen).toBe('LAMA_TIDAK_ORDER');
-    expect(dormant.levelMember).toBe('Bronze');
+    expect(dormant.segmen).toBe('PERLU_FOLLOW_UP');
+    expect(dormant.segmenLabel).toBe('Perlu Follow-Up');
 
     // Template rendering
     expect(
@@ -183,77 +173,56 @@ describe('Tahap 4 — CRM 360°, Komplain Pelanggan & Broadcast Kampanye', () =>
     );
   });
 
-  it('handles customer complaint submission and admin resolution lifecycle', async () => {
-    // 1. Customer submits complaint
-    prismaMock.pelanggan.findUnique.mockResolvedValue({
-      id: 10,
-      nama: 'Kak Rani',
-      email: 'rani@soju.test',
-      aktif: true,
-    });
-    prismaMock.komplainPelanggan.create.mockResolvedValue({
-      id: 55,
-      kode: 'KMP-20261206-123',
-      pelangganId: 10,
-      pesananId: null,
-      judul: 'Kemasan agak penyok',
-      deskripsi: 'Pack dimsum bagian sudut sedikit sobek saat diterima.',
-      status: StatusKomplain.BARU,
-      tanggapanAdmin: null,
-      dibuatPada: new Date(),
-      pesanan: null,
-    });
-
-    const createRes = await request(app)
-      .post('/api/customer/komplain')
-      .set('Authorization', `Bearer ${makeCustomerToken(10, 'rani@soju.test')}`)
-      .send({
-        judul: 'Kemasan agak penyok',
-        deskripsi: 'Pack dimsum bagian sudut sedikit sobek saat diterima.',
-      });
-    expect(createRes.status).toBe(201);
-    expect(createRes.body.data.status).toBe('BARU');
-
-    // 2. Admin resolves complaint
+  it('returns personalized WhatsApp 1-click queue for campaign recipients', async () => {
     prismaMock.pengguna.findUnique.mockResolvedValue({
-      id: 2,
-      nama: 'Admin Dapur',
-      email: 'admin@soju.test',
-      peran: 'ADMIN',
+      id: 1,
+      nama: 'Owner SOJU',
+      email: 'owner@soju.test',
+      peran: 'SUPER_ADMIN',
       aktif: true,
     });
-    prismaMock.komplainPelanggan.findUnique.mockResolvedValue({
-      id: 55,
-      kode: 'KMP-20261206-123',
-      pelangganId: 10,
-      judul: 'Kemasan agak penyok',
-      status: StatusKomplain.BARU,
-      tanggapanAdmin: null,
-      diselesaikanPada: null,
-      pelanggan: { id: 10, nama: 'Kak Rani' },
+    prismaMock.kampanyePelanggan.findUnique.mockResolvedValue({
+      id: 91,
+      judul: 'Sapa Pelanggan Follow-Up',
+      subjek: 'Halo {{nama}}',
+      isi: 'Halo {{nama}}, yuk pesan {{menu_favorit}} lagi di SOJU!',
+      segmen: 'PERLU_FOLLOW_UP',
+      channel: 'WHATSAPP',
+      filterTag: null,
+      hariTidakMemesan: 30,
+      status: StatusKampanyePelanggan.DRAF,
     });
-    prismaMock.komplainPelanggan.update.mockResolvedValue({
-      id: 55,
-      kode: 'KMP-20261206-123',
-      pelangganId: 10,
-      judul: 'Kemasan agak penyok',
-      status: StatusKomplain.SELESAI,
-      tanggapanAdmin: 'Mohon maaf kak, pengganti pack baru sudah kami kirimkan.',
-      diselesaikanPada: new Date(),
-      pelanggan: { id: 10, nama: 'Kak Rani', email: 'rani@soju.test', noTelepon: '08123' },
-      pesanan: null,
-      penangan: { id: 2, nama: 'Admin Dapur' },
-    });
+    prismaMock.pelanggan.findMany.mockResolvedValue([
+      {
+        id: 10,
+        nama: 'Kak Rani',
+        email: 'rani@soju.test',
+        noTelepon: '081234567890',
+        dibuatPada: new Date('2026-06-01T00:00:00Z'),
+        terakhirMasukPada: new Date('2026-08-01T00:00:00Z'),
+        unsubscribeToken: 'tok123',
+        tags: [],
+        pesanan: [
+          {
+            total: 90000,
+            status: 'SELESAI',
+            paymentStatus: 'PAID',
+            dibuatPada: new Date('2026-08-01T00:00:00Z'),
+            item: [{ namaProduk: 'Dimsum Ayam', jumlah: 3 }],
+          },
+        ],
+      },
+    ]);
 
-    const updateRes = await request(app)
-      .patch('/api/v1/complaints/55')
-      .set('Authorization', `Bearer ${makeAdminToken(2, 'admin@soju.test')}`)
-      .send({
-        status: 'SELESAI',
-        tanggapanAdmin: 'Mohon maaf kak, pengganti pack baru sudah kami kirimkan.',
-      });
-    expect(updateRes.status).toBe(200);
-    expect(updateRes.body.data.status).toBe('SELESAI');
+    const queueRes = await request(app)
+      .get('/api/v1/customer-campaigns/91/whatsapp-queue')
+      .set('Authorization', `Bearer ${makeAdminToken(1, 'owner@soju.test')}`);
+
+    expect(queueRes.status).toBe(200);
+    expect(queueRes.body.data.total).toBe(1);
+    expect(queueRes.body.data.queue[0].waUrl).toContain('https://wa.me/6281234567890');
+    expect(queueRes.body.data.queue[0].message).toContain('Kak Rani');
+    expect(queueRes.body.data.queue[0].message).toContain('Dimsum Ayam');
   });
 
   it('dispatches campaign broadcast to opt-in recipients, prevents double-send, and supports 1-click unsubscribe', async () => {

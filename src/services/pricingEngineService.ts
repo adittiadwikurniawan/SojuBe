@@ -1,4 +1,4 @@
-export type PricingRuleType = 'PROMO_PUBLIK' | 'FLASH_SALE' | 'GROSIR' | 'MEMBER';
+export type PricingRuleType = 'PROMO_PUBLIK' | 'FLASH_SALE' | 'GROSIR';
 export type DiscountKind = 'NOMINAL' | 'PERSEN';
 
 export interface PricingItemInput {
@@ -62,7 +62,6 @@ export interface PricingSimulationInput {
   items: PricingItemInput[];
   rules: PricingRuleInput[];
   voucher?: VoucherInput | null;
-  isMember?: boolean;
   now?: Date;
 }
 
@@ -84,7 +83,6 @@ const RULE_TYPE_ORDER: Record<PricingRuleType, number> = {
   FLASH_SALE: 1,
   PROMO_PUBLIK: 2,
   GROSIR: 3,
-  MEMBER: 4,
 };
 
 function roundIdr(value: number): number {
@@ -101,9 +99,8 @@ function hasRemainingQuota(kuotaTotal?: number | null, terpakai = 0): boolean {
   return terpakai < kuotaTotal;
 }
 
-function ruleMatchesItem(rule: PricingRuleInput, item: PricingItemInput, isMember: boolean): boolean {
+function ruleMatchesItem(rule: PricingRuleInput, item: PricingItemInput): boolean {
   if (!rule.aktif) return false;
-  if (rule.tipe === 'MEMBER' && !isMember) return false;
   if ((rule.minQty ?? 1) > item.qty) return false;
   if (rule.produkVarianId != null && rule.produkVarianId !== item.produkVarianId) return false;
   if (rule.produkId != null && rule.produkId !== item.produkId) return false;
@@ -212,7 +209,6 @@ function clampOutcome(
  */
 export function evaluateMarketplacePricing(input: PricingSimulationInput): PricingSimulationResult {
   const now = input.now ?? new Date();
-  const isMember = input.isMember === true;
   const normalizedItems = input.items
     .filter((item) => item.qty > 0 && item.hargaNormal >= 0)
     .map((item) => {
@@ -275,7 +271,7 @@ export function evaluateMarketplacePricing(input: PricingSimulationInput): Prici
     for (const item of normalizedItems) {
       let runningLineTotal = item.hargaNormal * item.qty;
       for (const rule of stackableRules) {
-        if (!ruleMatchesItem(rule, item, isMember)) continue;
+        if (!ruleMatchesItem(rule, item)) continue;
         const d = computeRuleDiscountForLine(rule, runningLineTotal, item.qty);
         if (d <= 0) continue;
         runningLineTotal -= d;
@@ -328,7 +324,7 @@ export function evaluateMarketplacePricing(input: PricingSimulationInput): Prici
   for (const rule of nonStackableRules) {
     let totalPromoDiscount = 0;
     for (const item of normalizedItems) {
-      if (!ruleMatchesItem(rule, item, isMember)) continue;
+      if (!ruleMatchesItem(rule, item)) continue;
       totalPromoDiscount += computeRuleDiscountForLine(rule, item.hargaNormal * item.qty, item.qty);
     }
     if (totalPromoDiscount > 0) {

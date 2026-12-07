@@ -11,8 +11,9 @@ import {
   VoucherInput,
 } from '../services/pricingEngineService';
 
-const VALID_RULE_TYPES = new Set<string>(['PROMO_PUBLIK', 'FLASH_SALE', 'GROSIR', 'MEMBER']);
+const VALID_RULE_TYPES = new Set<string>(['PROMO_PUBLIK', 'FLASH_SALE', 'GROSIR']);
 const VALID_DISCOUNT_KINDS = new Set<string>(['NOMINAL', 'PERSEN']);
+const MAX_NOMINAL_IDR = 999_999_999;
 
 const serializeRule = (r: any) => ({
   id: r.id,
@@ -27,7 +28,6 @@ const serializeRule = (r: any) => ({
   berlakuSampai: r.berlakuSampai,
   kuotaTotal: r.kuotaTotal,
   terpakai: r.terpakai,
-  limitPerUser: r.limitPerUser,
   prioritas: r.prioritas,
   bolehDigabung: r.bolehDigabung,
   aktif: r.aktif,
@@ -180,7 +180,6 @@ router.post('/simulate', async (req: AuthRequest, res: Response, next) => {
       typeof req.body?.voucherKode === 'string'
         ? req.body.voucherKode.trim().toUpperCase()
         : '';
-    const isMember = req.body?.isMember === true;
 
     const productIds: number[] = [
       ...new Set<number>(
@@ -290,7 +289,6 @@ router.post('/simulate', async (req: AuthRequest, res: Response, next) => {
       items,
       rules: [...dbRules.map(toRuleInput), ...extraRules],
       voucher,
-      isMember,
     });
 
     res.json(
@@ -314,12 +312,15 @@ router.post('/rules', authorizeRoles('SUPER_ADMIN'), async (req: AuthRequest, re
       typeof req.body?.tipePotongan === 'string' ? req.body.tipePotongan.toUpperCase() : '';
     const nilai = Number(req.body?.nilai);
 
-    if (!nama) throw errorResponse('Nama promo wajib diisi', 400);
-    if (!VALID_RULE_TYPES.has(tipe)) throw errorResponse('Tipe promo tidak valid', 400);
-    if (!VALID_DISCOUNT_KINDS.has(tipePotongan)) throw errorResponse('Tipe potongan tidak valid', 400);
-    if (!Number.isFinite(nilai) || nilai <= 0) throw errorResponse('Nilai potongan harus lebih dari 0', 400);
+    if (!nama) throw errorResponse('Nama promo wajib diisi.', 400);
+    if (!VALID_RULE_TYPES.has(tipe)) throw errorResponse('Jenis promo tidak valid.', 400);
+    if (!VALID_DISCOUNT_KINDS.has(tipePotongan)) throw errorResponse('Bentuk potongan tidak valid.', 400);
+    if (!Number.isFinite(nilai) || nilai <= 0) throw errorResponse('Besar potongan harus lebih dari 0.', 400);
     if (tipePotongan === 'PERSEN' && nilai > 100) {
-      throw errorResponse('Potongan persen maksimal 100%', 400);
+      throw errorResponse('Potongan persen harus antara 1% hingga 100%.', 400);
+    }
+    if (tipePotongan === 'NOMINAL' && nilai > MAX_NOMINAL_IDR) {
+      throw errorResponse('Potongan nominal maksimal Rp 999.999.999.', 400);
     }
 
     const berlakuMulai = req.body?.berlakuMulai ? new Date(req.body.berlakuMulai) : new Date();
@@ -346,9 +347,6 @@ router.post('/rules', authorizeRoles('SUPER_ADMIN'), async (req: AuthRequest, re
         berlakuMulai,
         berlakuSampai,
         kuotaTotal: req.body?.kuotaTotal ? Math.max(1, Math.floor(Number(req.body.kuotaTotal))) : null,
-        limitPerUser: req.body?.limitPerUser
-          ? Math.max(1, Math.floor(Number(req.body.limitPerUser)))
-          : null,
         prioritas: Number.isFinite(Number(req.body?.prioritas))
           ? Math.floor(Number(req.body.prioritas))
           : 10,
@@ -396,7 +394,16 @@ router.put('/rules/:id', authorizeRoles('SUPER_ADMIN'), async (req: AuthRequest,
     }
     if (req.body?.nilai !== undefined) {
       const nilai = Number(req.body.nilai);
-      if (!Number.isFinite(nilai) || nilai <= 0) throw errorResponse('Nilai potongan tidak valid', 400);
+      const effectiveKind = (data.tipePotongan ?? existing.tipePotongan) as string;
+      if (!Number.isFinite(nilai) || nilai <= 0) {
+        throw errorResponse('Besar potongan harus lebih dari 0.', 400);
+      }
+      if (effectiveKind === 'PERSEN' && nilai > 100) {
+        throw errorResponse('Potongan persen harus antara 1% hingga 100%.', 400);
+      }
+      if (effectiveKind === 'NOMINAL' && nilai > MAX_NOMINAL_IDR) {
+        throw errorResponse('Potongan nominal maksimal Rp 999.999.999.', 400);
+      }
       data.nilai = nilai;
     }
     if (req.body?.minQty !== undefined) data.minQty = Math.max(1, Math.floor(Number(req.body.minQty) || 1));
@@ -408,11 +415,6 @@ router.put('/rules/:id', authorizeRoles('SUPER_ADMIN'), async (req: AuthRequest,
     if (req.body?.berlakuSampai) data.berlakuSampai = new Date(req.body.berlakuSampai);
     if (req.body?.kuotaTotal !== undefined) {
       data.kuotaTotal = req.body.kuotaTotal ? Math.max(1, Math.floor(Number(req.body.kuotaTotal))) : null;
-    }
-    if (req.body?.limitPerUser !== undefined) {
-      data.limitPerUser = req.body.limitPerUser
-        ? Math.max(1, Math.floor(Number(req.body.limitPerUser)))
-        : null;
     }
     if (req.body?.prioritas !== undefined) data.prioritas = Math.floor(Number(req.body.prioritas) || 10);
     if (req.body?.bolehDigabung !== undefined) data.bolehDigabung = Boolean(req.body.bolehDigabung);
@@ -472,11 +474,18 @@ router.post('/vouchers', authorizeRoles('SUPER_ADMIN'), async (req: AuthRequest,
       typeof req.body?.tipePotongan === 'string' ? req.body.tipePotongan.toUpperCase() : '';
     const nilai = Number(req.body?.nilai);
 
-    if (!kode || kode.length < 3) throw errorResponse('Kode voucher minimal 3 karakter', 400);
-    if (!nama) throw errorResponse('Nama voucher wajib diisi', 400);
-    if (!VALID_DISCOUNT_KINDS.has(tipePotongan)) throw errorResponse('Tipe potongan tidak valid', 400);
-    if (!Number.isFinite(nilai) || nilai <= 0) throw errorResponse('Nilai voucher harus lebih dari 0', 400);
-    if (tipePotongan === 'PERSEN' && nilai > 100) throw errorResponse('Persentase maksimal 100%', 400);
+    if (!kode || kode.length < 3) throw errorResponse('Kode voucher minimal 3 karakter.', 400);
+    if (!nama) throw errorResponse('Nama voucher wajib diisi.', 400);
+    if (!VALID_DISCOUNT_KINDS.has(tipePotongan)) throw errorResponse('Bentuk potongan tidak valid.', 400);
+    if (!Number.isFinite(nilai) || nilai <= 0) throw errorResponse('Nilai voucher harus lebih dari 0.', 400);
+    if (tipePotongan === 'PERSEN' && nilai > 100) throw errorResponse('Potongan persen harus antara 1% hingga 100%.', 400);
+    if (tipePotongan === 'NOMINAL' && nilai > MAX_NOMINAL_IDR) {
+      throw errorResponse('Nilai voucher maksimal Rp 999.999.999.', 400);
+    }
+    const minBelanja = Math.max(0, Number(req.body?.minBelanja) || 0);
+    if (minBelanja > MAX_NOMINAL_IDR) {
+      throw errorResponse('Minimal belanja maksimal Rp 999.999.999.', 400);
+    }
 
     const berlakuMulai = req.body?.berlakuMulai ? new Date(req.body.berlakuMulai) : new Date();
     const berlakuSampai = req.body?.berlakuSampai
@@ -536,10 +545,25 @@ router.put('/vouchers/:id', authorizeRoles('SUPER_ADMIN'), async (req: AuthReque
     }
     if (req.body?.nilai !== undefined) {
       const nilai = Number(req.body.nilai);
-      if (!Number.isFinite(nilai) || nilai <= 0) throw errorResponse('Nilai voucher tidak valid', 400);
+      const effectiveKind = (data.tipePotongan ?? existing.tipePotongan) as string;
+      if (!Number.isFinite(nilai) || nilai <= 0) {
+        throw errorResponse('Nilai voucher harus lebih dari 0.', 400);
+      }
+      if (effectiveKind === 'PERSEN' && nilai > 100) {
+        throw errorResponse('Potongan persen harus antara 1% hingga 100%.', 400);
+      }
+      if (effectiveKind === 'NOMINAL' && nilai > MAX_NOMINAL_IDR) {
+        throw errorResponse('Nilai voucher maksimal Rp 999.999.999.', 400);
+      }
       data.nilai = nilai;
     }
-    if (req.body?.minBelanja !== undefined) data.minBelanja = Math.max(0, Number(req.body.minBelanja) || 0);
+    if (req.body?.minBelanja !== undefined) {
+      const mb = Math.max(0, Number(req.body.minBelanja) || 0);
+      if (mb > MAX_NOMINAL_IDR) {
+        throw errorResponse('Minimal belanja maksimal Rp 999.999.999.', 400);
+      }
+      data.minBelanja = mb;
+    }
     if (req.body?.maksPotongan !== undefined) {
       data.maksPotongan = req.body.maksPotongan ? Math.max(0, Number(req.body.maksPotongan)) : null;
     }

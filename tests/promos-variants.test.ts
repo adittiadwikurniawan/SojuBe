@@ -109,7 +109,7 @@ describe('Tahap 3 RBAC — Promos, Vouchers, Variants & Pricing Simulator', () =
     expect(okRes.body.data.nama).toBe('Diskon 10%');
   });
 
-  it('blocks ADMIN (403) from editing variant price/hargaMinimum but allows stock update (200)', async () => {
+  it('blocks ADMIN (403) from editing variant price/hargaMinimum but allows availability toggle (200)', async () => {
     mockRole('ADMIN');
     const adminToken = makeToken(2, 'admin@soju.test');
 
@@ -119,8 +119,6 @@ describe('Tahap 3 RBAC — Promos, Vouchers, Variants & Pricing Simulator', () =
       namaVarian: 'Original',
       harga: 30000,
       hargaMinimum: 22000,
-      stok: 15,
-      stokMinimum: 5,
       aktif: true,
     });
 
@@ -136,17 +134,39 @@ describe('Tahap 3 RBAC — Promos, Vouchers, Variants & Pricing Simulator', () =
       namaVarian: 'Original',
       harga: 30000,
       hargaMinimum: 22000,
-      stok: 25,
-      stokMinimum: 5,
-      aktif: true,
+      aktif: false,
     });
+    prismaMock.produkVarian.findMany.mockResolvedValue([]);
+    prismaMock.produk.update.mockResolvedValue({ id: 1, varian: null });
 
-    const okStock = await request(app)
-      .patch('/api/v1/products/1/variants/5/stock')
+    const okToggle = await request(app)
+      .put('/api/v1/products/1/variants/5')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ stok: 25 });
-    expect(okStock.status).toBe(200);
-    expect(okStock.body.data.stok).toBe(25);
+      .send({ aktif: false });
+    expect(okToggle.status).toBe(200);
+    expect(okToggle.body.data.aktif).toBe(false);
+  });
+
+  it('rejects out-of-range promo discount (PERSEN > 100 or NOMINAL > 999_999_999) with 400', async () => {
+    mockRole('SUPER_ADMIN');
+    const superToken = makeToken(1, 'owner@soju.test');
+
+    const badPercent = await request(app)
+      .post('/api/v1/promos/rules')
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({ nama: 'Diskon Gagal', tipe: 'PROMO_PUBLIK', tipePotongan: 'PERSEN', nilai: 150 });
+    expect(badPercent.status).toBe(400);
+
+    const badNominal = await request(app)
+      .post('/api/v1/promos/rules')
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({
+        nama: 'Potongan Terlalu Besar',
+        tipe: 'PROMO_PUBLIK',
+        tipePotongan: 'NOMINAL',
+        nilai: 1_500_000_000,
+      });
+    expect(badNominal.status).toBe(400);
   });
 
   it('simulates live pricing with minimum-price guardrail via POST /api/v1/promos/simulate', async () => {

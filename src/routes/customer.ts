@@ -40,7 +40,7 @@ import {
 } from '../utils/authCookies';
 import { notifyAllStaff, notifyCustomer } from '../services/notificationService';
 import { evaluateCustomerCartPricing } from '../services/customerPricingService';
-import { generateComplaintCode } from './complaintsAdmin';
+import { syncSinglePendingOrderIfNeeded } from '../services/midtransPollerService';
 
 const router = Router();
 
@@ -408,9 +408,28 @@ router.get('/keranjang', async (req: CustomerRequest, res: Response, next) => {
     const customer = await prisma.pelanggan.findUnique({ where: { id: req.customer!.id }, select: { keranjang: true } });
     const cart = cartFromJson(customer?.keranjang ?? null);
     const items = await validCartItems(cart);
-    res.json(successResponse(items.map(({ product, productId, varian, jumlah, catatan }) => ({
-      productId, nama: product.namaBarang, varian, jumlah, catatan, harga: product.hargaDefault, satuan: product.satuan, gambar: product.gambar,
-    }))));
+    res.json(
+      successResponse(
+        items.map(({ product, productId, varian, jumlah, catatan }) => {
+          const targetVar = varian.trim().toLowerCase();
+          const matchedVariant = targetVar
+            ? product.varianList.find((v) => v.namaVarian.trim().toLowerCase() === targetVar)
+            : product.varianList.length === 1
+              ? product.varianList[0]
+              : undefined;
+          return {
+            productId,
+            nama: product.namaBarang,
+            varian,
+            jumlah,
+            catatan,
+            harga: matchedVariant ? matchedVariant.harga : product.hargaDefault,
+            satuan: product.satuan,
+            gambar: product.gambar,
+          };
+        })
+      )
+    );
   } catch (error) { next(error); }
 });
 
@@ -426,11 +445,28 @@ router.put('/keranjang', async (req: CustomerRequest, res: Response, next) => {
 // GET /api/customer/pesanan
 router.get('/pesanan', async (req: CustomerRequest, res: Response, next) => {
   try {
-    const pesanan = await prisma.pesananPelanggan.findMany({
+    let pesanan = await prisma.pesananPelanggan.findMany({
       where: { pelangganId: req.customer!.id },
       include: { item: true },
       orderBy: { dibuatPada: 'desc' },
     });
+
+    const pendingRecent = pesanan
+      .filter((o) => o.paymentStatus === 'PENDING' && o.status !== 'DIBATALKAN')
+      .slice(0, 3);
+    if (pendingRecent.length > 0 && !isMidtransMockMode()) {
+      const results = await Promise.all(
+        pendingRecent.map((o) => syncSinglePendingOrderIfNeeded(o))
+      );
+      if (results.some(Boolean)) {
+        pesanan = await prisma.pesananPelanggan.findMany({
+          where: { pelangganId: req.customer!.id },
+          include: { item: true },
+          orderBy: { dibuatPada: 'desc' },
+        });
+      }
+    }
+
     res.json(successResponse(pesanan));
   } catch (error) { next(error); }
 });
@@ -446,11 +482,27 @@ router.get('/pesanan/:id', async (req: CustomerRequest, res: Response, next) => 
             pelangganId: req.customer!.id,
             OR: [{ kode: rawParam }, { midtransOrderId: rawParam }],
           };
-    const pesanan = await prisma.pesananPelanggan.findFirst({
+    let pesanan = await prisma.pesananPelanggan.findFirst({
       where,
       include: { item: true },
     });
     if (!pesanan) throw errorResponse('Pesanan tidak ditemukan', 404);
+
+    if (
+      pesanan.paymentStatus === 'PENDING' &&
+      pesanan.status !== 'DIBATALKAN' &&
+      !isMidtransMockMode()
+    ) {
+      const changed = await syncSinglePendingOrderIfNeeded(pesanan);
+      if (changed) {
+        const refreshed = await prisma.pesananPelanggan.findFirst({
+          where: { id: pesanan.id, pelangganId: req.customer!.id },
+          include: { item: true },
+        });
+        if (refreshed) pesanan = refreshed;
+      }
+    }
+
     res.json(successResponse(pesanan));
   } catch (error) { next(error); }
 });
@@ -772,79 +824,6 @@ router.post('/checkout', async (req: CustomerRequest, res: Response, next) => {
       )
     );
   } catch (error) { next(error); }
-});
-
-// GET/POST /api/customer/komplain — Pelanggan dapat melihat & mengirim keluhan terkait pesanan
-router.get('/komplain', async (req: CustomerRequest, res: Response, next) => {
-  try {
-    const complaints = await prisma.komplainPelanggan.findMany({
-      where: { pelangganId: req.customer!.id },
-      include: {
-        pesanan: { select: { id: true, kode: true, total: true } },
-      },
-      orderBy: { dibuatPada: 'desc' },
-      take: 50,
-    });
-    res.json(successResponse(complaints));
-  } catch (error) {
-    next(error);
-  }
-});
-
-router.post('/komplain', async (req: CustomerRequest, res: Response, next) => {
-  try {
-    const judul = typeof req.body?.judul === 'string' ? req.body.judul.trim() : '';
-    const deskripsi = typeof req.body?.deskripsi === 'string' ? req.body.deskripsi.trim() : '';
-    const pesananId = req.body?.pesananId ? Number(req.body.pesananId) : null;
-
-    if (!judul || judul.length < 3) {
-      throw errorResponse('Judul keluhan minimal 3 karakter', 400);
-    }
-    if (!deskripsi || deskripsi.length < 5) {
-      throw errorResponse('Ceritakan keluhan Anda minimal 5 karakter', 400);
-    }
-
-    const customer = await prisma.pelanggan.findUnique({
-      where: { id: req.customer!.id },
-      select: { id: true, nama: true },
-    });
-    if (!customer) throw errorResponse('Akun customer tidak ditemukan', 404);
-
-    if (pesananId !== null) {
-      const order = await prisma.pesananPelanggan.findFirst({
-        where: { id: pesananId, pelangganId: customer.id },
-        select: { id: true },
-      });
-      if (!order) throw errorResponse('Pesanan tidak ditemukan pada akun Anda', 404);
-    }
-
-    const created = await prisma.komplainPelanggan.create({
-      data: {
-        kode: generateComplaintCode(),
-        pelangganId: customer.id,
-        pesananId,
-        judul: judul.slice(0, 150),
-        deskripsi: deskripsi.slice(0, 2000),
-      },
-      include: {
-        pesanan: { select: { id: true, kode: true, total: true } },
-      },
-    });
-
-    void notifyAllStaff({
-      tipe: 'KOMPLAIN_BARU',
-      judul: `Komplain Baru #${created.kode}`,
-      pesan: `${customer.nama}: ${created.judul}`,
-      actionUrl: '/dashboard/customers?tab=complaints',
-      meta: { komplainId: created.id, kode: created.kode },
-    });
-
-    res.status(201).json(
-      successResponse(created, 'Keluhan Anda telah diterima dan akan segera ditangani tim SOJU FnB.')
-    );
-  } catch (error) {
-    next(error);
-  }
 });
 
 export default router;

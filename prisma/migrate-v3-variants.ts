@@ -39,8 +39,6 @@ async function main() {
           namaVarian,
           harga,
           hargaMinimum,
-          stok: 20,
-          stokMinimum: 5,
           aktif: product.aktif,
         },
       });

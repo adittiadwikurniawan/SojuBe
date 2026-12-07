@@ -100,7 +100,7 @@ export const globalRateLimiter = createGlobalRateLimiter();
 export const createAuthRateLimiter = (overrides?: Partial<RateLimitOptions>) => {
   const configuredLimit = Number(process.env.AUTH_RATE_LIMIT_MAX);
   const strictLimit =
-    Number.isFinite(configuredLimit) && configuredLimit > 0 ? configuredLimit : 10;
+    Number.isFinite(configuredLimit) && configuredLimit > 0 ? configuredLimit : 15;
 
   return rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -111,12 +111,63 @@ export const createAuthRateLimiter = (overrides?: Partial<RateLimitOptions>) => 
     handler: (_req, res) => {
       res.status(429).json({
         success: false,
-        message: 'Terlalu banyak percobaan autentikasi. Silakan coba lagi setelah 15 menit.',
+        message: 'Terlalu banyak permintaan autentikasi. Silakan coba lagi setelah beberapa menit.',
       });
     },
     ...overrides,
   });
 };
+
+export const createLoginFailedLimiter = (overrides?: Partial<RateLimitOptions>) => {
+  const configuredLimit = Number(process.env.LOGIN_FAILED_RATE_LIMIT_MAX);
+  const strictLimit =
+    Number.isFinite(configuredLimit) && configuredLimit > 0 ? configuredLimit : 5;
+
+  return rateLimit({
+    windowMs: 10 * 60 * 1000,
+    limit: strictLimit,
+    skipSuccessfulRequests: true,
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: { keyGeneratorIpFallback: false },
+    keyGenerator: (req) => {
+      const ip = String(req.ip || req.socket?.remoteAddress || 'unknown').replace(/^::ffff:/, '');
+      const email =
+        typeof (req.body as Record<string, unknown> | undefined)?.email === 'string'
+          ? String((req.body as Record<string, unknown>).email).trim().toLowerCase()
+          : '';
+      return email ? `${ip}:${email}` : ip;
+    },
+    skip: (req) => req.method === 'OPTIONS',
+    handler: (_req, res) => {
+      res.status(429).json({
+        success: false,
+        message:
+          'Terlalu banyak percobaan masuk yang gagal. Akun dikunci sementara selama 10 menit.',
+      });
+    },
+    ...overrides,
+  });
+};
+
+export const createRefreshRateLimiter = (overrides?: Partial<RateLimitOptions>) =>
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) =>
+      req.method === 'OPTIONS' ||
+      process.env.NODE_ENV === 'test' ||
+      process.env.VITEST === 'true',
+    handler: (_req, res) => {
+      res.status(429).json({
+        success: false,
+        message: 'Terlalu banyak permintaan penyegaran sesi. Silakan muat ulang halaman.',
+      });
+    },
+    ...overrides,
+  });
 
 export const createAiRateLimiter = (overrides?: Partial<RateLimitOptions>) =>
   rateLimit({
@@ -134,4 +185,6 @@ export const createAiRateLimiter = (overrides?: Partial<RateLimitOptions>) =>
   });
 
 export const authRateLimiter = createAuthRateLimiter();
+export const loginFailedLimiter = createLoginFailedLimiter();
+export const refreshRateLimiter = createRefreshRateLimiter();
 export const aiRateLimiter = createAiRateLimiter();

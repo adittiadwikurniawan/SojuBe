@@ -28,7 +28,10 @@ export class AuthServiceError extends Error {
 }
 
 export const GENERIC_FORGOT_PASSWORD_MESSAGE =
-  'Jika email terdaftar dan aktif, tautan reset password telah dikirim ke email Anda.';
+  'Jika email tersebut terdaftar di sistem kami, kami telah mengirimkan tautan untuk mengatur ulang password Anda.';
+
+export const UNIFIED_INVALID_CREDENTIALS_MESSAGE =
+  'Email atau password yang Anda masukkan salah.';
 
 export const RESET_PASSWORD_SUCCESS_MESSAGE =
   'Password berhasil diatur ulang. Silakan masuk dengan password baru Anda.';
@@ -53,13 +56,13 @@ export const login = async (params: LoginParams) => {
   });
 
   if (!user) {
-    throw new AuthServiceError('INVALID_CREDENTIALS', 'Email atau password tidak valid', 401);
+    throw new AuthServiceError('INVALID_CREDENTIALS', UNIFIED_INVALID_CREDENTIALS_MESSAGE, 401);
   }
 
   const isValidPassword = await bcrypt.compare(params.password, user.passwordHash);
 
   if (!isValidPassword) {
-    throw new AuthServiceError('INVALID_CREDENTIALS', 'Email atau password tidak valid', 401);
+    throw new AuthServiceError('INVALID_CREDENTIALS', UNIFIED_INVALID_CREDENTIALS_MESSAGE, 401);
   }
 
   if (!user.aktif) {

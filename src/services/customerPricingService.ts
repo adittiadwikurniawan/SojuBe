@@ -18,6 +18,7 @@ export interface PublicProductPromo {
   tipe: 'FLASH_SALE' | 'PROMO_PUBLIK' | 'GROSIR';
   namaPromo: string;
   grosirHint: string | null;
+  berlakuSampai: Date | null;
 }
 
 export interface ProductWithVariantsForPromo {
@@ -88,7 +89,7 @@ export interface CustomerCartPricingEvaluation {
 export const toPricingRuleInput = (r: {
   id: number;
   nama: string;
-  tipe: 'PROMO_PUBLIK' | 'FLASH_SALE' | 'GROSIR' | 'MEMBER';
+  tipe: 'PROMO_PUBLIK' | 'FLASH_SALE' | 'GROSIR';
   tipePotongan: 'NOMINAL' | 'PERSEN';
   nilai: Prisma.Decimal | number;
   minQty: number;
@@ -185,7 +186,6 @@ export function computePublicProductPromo(
     ],
     rules: unitPublicRules,
     voucher: null,
-    isMember: false,
     now,
   });
 
@@ -213,6 +213,9 @@ export function computePublicProductPromo(
 
   if (sim.diskonPromo > 0) {
     const primaryRule = sim.aturanDipakai[0];
+    const matchedRuleObj = primaryRule
+      ? unitPublicRules.find((r) => r.id === primaryRule.id) ?? null
+      : null;
     const persenDiskon = Math.max(1, Math.min(99, Math.round((sim.diskonPromo / hargaNormal) * 100)));
     const tipe: 'FLASH_SALE' | 'PROMO_PUBLIK' =
       primaryRule?.tipe === 'FLASH_SALE' ? 'FLASH_SALE' : 'PROMO_PUBLIK';
@@ -228,6 +231,7 @@ export function computePublicProductPromo(
       tipe,
       namaPromo: primaryRule?.nama || badgeLabel,
       grosirHint,
+      berlakuSampai: matchedRuleObj?.berlakuSampai ?? null,
     };
   }
 
@@ -241,6 +245,7 @@ export function computePublicProductPromo(
       tipe: 'GROSIR',
       namaPromo: topGrosir.nama,
       grosirHint,
+      berlakuSampai: topGrosir.berlakuSampai ?? null,
     };
   }
 
@@ -348,7 +353,6 @@ export async function evaluateCustomerCartPricing(params: {
     items: pricingItems,
     rules: dbRules.map(toPricingRuleInput),
     voucher: voucherInput,
-    isMember: true,
     now,
   });
 

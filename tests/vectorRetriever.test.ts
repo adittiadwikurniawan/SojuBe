@@ -204,13 +204,13 @@ describe('vectorRetriever service', () => {
         content: 'SOJU buka setiap hari pukul 10.00 - 21.00 WIB.',
         embedding: [0.8, 0.6, 0],
       }),
-      // score = 0.7071 -> #4 (qualifies above 0.55, but excluded by top_k = 3 cap)
+      // score = 0.7071 -> #4 (in gray zone 0.68..0.76 with lexical overlap 'SOJU', excluded by top_k = 3 cap)
       makeChunk({
         id: 15,
         documentId: 5,
-        title: 'Manual Kasir',
+        title: 'Manual Kasir SOJU',
         sourceType: 'MANUAL',
-        content: 'Panduan tutup kasir harian.',
+        content: 'Panduan tutup kasir harian dan SOP menu SOJU.',
         embedding: [1, 1, 0],
       }),
     ];
@@ -233,7 +233,7 @@ describe('vectorRetriever service', () => {
     expect(result.topK).toBe(MAX_TOP_K);
     expect(result.threshold).toBe(DEFAULT_SIMILARITY_THRESHOLD);
     expect(result.totalCandidates).toBe(5);
-    expect(result.totalQualified).toBe(5);
+    expect(result.totalQualified).toBe(4);
     expect(result.hasRelevantContext).toBe(true);
     expect(result.chunks).toHaveLength(DEFAULT_TOP_K);
     expect(result.citations).toHaveLength(DEFAULT_TOP_K);
@@ -317,14 +317,16 @@ describe('vectorRetriever service', () => {
     expect(emptyResult.totalQualified).toBe(0);
     expect(emptyResult.totalCandidates).toBe(5);
 
-    // Exact boundary (0.55 >= 0.55) must qualify
+    // Exact boundary (0.68 >= 0.68 with lexical overlap in gray zone) must qualify
     const boundaryPrisma: VectorRetrieverPrismaClient = {
       aiChunk: {
         findMany: vi.fn().mockResolvedValue([
           makeChunk({
             id: 31,
             documentId: 6,
-            embedding: [0.55, Math.sqrt(1 - 0.55 * 0.55), 0],
+            title: 'Kebijakan Batas Threshold SOJU',
+            content: 'Dokumen kebijakan batas threshold operasional SOJU.',
+            embedding: [0.68, Math.sqrt(1 - 0.68 * 0.68), 0],
           }),
         ]),
       },
@@ -338,6 +340,15 @@ describe('vectorRetriever service', () => {
     expect(boundaryResult.hasRelevantContext).toBe(true);
     expect(boundaryResult.chunks).toHaveLength(1);
     expect(boundaryResult.chunks[0].citationId).toBe('[D1]');
+
+    // Gray-zone (0.72) WITHOUT lexical overlap must be rejected as out-of-scope
+    const grayZoneNoOverlap = await boundaryRetriever.retrieve({
+      query: 'Bagaimana cara kerja mesin mobil listrik?',
+      callerRole: 'ADMIN',
+    });
+    expect(grayZoneNoOverlap.hasRelevantContext).toBe(false);
+    expect(grayZoneNoOverlap.chunks).toEqual([]);
+    expect(grayZoneNoOverlap.citations).toEqual([]);
   });
 
   it('strictly isolates roleScope before scoring: ADMIN sees ALL_ADMIN only; SUPER_ADMIN sees ALL_ADMIN + SUPER_ADMIN', async () => {

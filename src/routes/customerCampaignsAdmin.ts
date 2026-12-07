@@ -9,6 +9,7 @@ import { authenticate, authorizeRoles, AuthRequest } from '../middleware/auth';
 import { logManualAction } from '../services/auditLogService';
 import {
   dispatchCampaignBroadcast,
+  renderCampaignTemplate,
   sendTestCampaignEmail,
 } from '../services/campaignDispatchService';
 import { resolveCampaignRecipients } from '../services/crmAnalyticsService';
@@ -20,40 +21,37 @@ const segmentNames = Object.values(SegmenKampanyePelanggan);
 const channelNames = Object.values(ChannelKampanye);
 
 const SEGMENT_ALIASES: Record<string, SegmenKampanyePelanggan> = {
-  PELANGGAN_VIP: SegmenKampanyePelanggan.PELANGGAN_SETIA,
-  REPEAT_BUYER: SegmenKampanyePelanggan.LANGGANAN_RUTIN,
+  SEMUA: SegmenKampanyePelanggan.SEMUA_BERIZIN,
+  AKTIF: SegmenKampanyePelanggan.PELANGGAN_AKTIF,
+  PELANGGAN_SETIA: SegmenKampanyePelanggan.PELANGGAN_AKTIF,
+  LANGGANAN_RUTIN: SegmenKampanyePelanggan.PELANGGAN_AKTIF,
+  PELANGGAN_VIP: SegmenKampanyePelanggan.PELANGGAN_AKTIF,
+  REPEAT_BUYER: SegmenKampanyePelanggan.PELANGGAN_AKTIF,
+  BELUM_PERNAH_MEMESAN: SegmenKampanyePelanggan.PERLU_FOLLOW_UP,
+  TIDAK_MEMESAN_LAGI: SegmenKampanyePelanggan.PERLU_FOLLOW_UP,
 };
 
 router.use(authenticate, authorizeRoles('SUPER_ADMIN'));
 
-function parseSegment(segmenRaw: unknown, hariValue: unknown, filterTagRaw?: unknown) {
+function normalizeWaPhone(raw?: string | null): string {
+  const digits = String(raw || '').replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+  if (digits.startsWith('8')) return `62${digits}`;
+  return digits;
+}
+
+function parseSegment(segmenRaw: unknown) {
   if (typeof segmenRaw !== 'string') throw errorResponse('Segmen kampanye tidak valid', 400);
   const upper = segmenRaw.trim().toUpperCase();
   const normalized = (SEGMENT_ALIASES[upper] || upper) as SegmenKampanyePelanggan;
   if (!segmentNames.includes(normalized)) {
     throw errorResponse('Segmen kampanye tidak valid', 400);
   }
-  const hari =
-    hariValue === undefined || hariValue === null || hariValue === ''
-      ? undefined
-      : Number(hariValue);
-  if (
-    normalized === 'TIDAK_MEMESAN_LAGI' &&
-    (!Number.isInteger(hari) || Number(hari) < 1 || Number(hari) > 3650)
-  ) {
-    throw errorResponse('Jumlah hari tidak memesan harus antara 1 dan 3650', 400);
-  }
-
-  const filterTag =
-    typeof filterTagRaw === 'string' ? filterTagRaw.trim().slice(0, 50) : '';
-  if (normalized === 'BY_TAG' && !filterTag) {
-    throw errorResponse('Nama tag wajib diisi untuk segmen Berdasarkan Tag', 400);
-  }
-
   return {
     segmen: normalized,
-    hariTidakMemesan: normalized === 'TIDAK_MEMESAN_LAGI' ? Number(hari) : null,
-    filterTag: normalized === 'BY_TAG' ? filterTag : null,
+    hariTidakMemesan: null as number | null,
+    filterTag: null as string | null,
   };
 }
 
@@ -70,16 +68,8 @@ function parseChannel(channelRaw: unknown): ChannelKampanye {
 
 router.get('/preview', async (req: AuthRequest, res: Response, next) => {
   try {
-    const { segmen, hariTidakMemesan, filterTag } = parseSegment(
-      req.query.segmen,
-      req.query.hariTidakMemesan,
-      req.query.filterTag
-    );
-    const recipients = await resolveCampaignRecipients({
-      segmen,
-      hariTidakMemesan,
-      filterTag,
-    });
+    const { segmen } = parseSegment(req.query.segmen);
+    const recipients = await resolveCampaignRecipients({ segmen });
     const limited = recipients.slice(0, 100);
     res.json(
       successResponse({
@@ -88,7 +78,8 @@ router.get('/preview', async (req: AuthRequest, res: Response, next) => {
           id: r.id,
           nama: r.nama,
           email: r.email,
-          levelMember: r.levelMember,
+          noTelepon: r.noTelepon,
+          segmen: r.segmen,
           menuFavorit: r.menuFavorit,
           terakhirMasukPada: r.terakhirMasukPada,
           pesanan: r.pesanan,
@@ -118,11 +109,7 @@ router.post('/', async (req: AuthRequest, res: Response, next) => {
     const judul = typeof req.body?.judul === 'string' ? req.body.judul.trim() : '';
     const subjek = typeof req.body?.subjek === 'string' ? req.body.subjek.trim() : '';
     const isi = typeof req.body?.isi === 'string' ? req.body.isi.trim() : '';
-    const { segmen, hariTidakMemesan, filterTag } = parseSegment(
-      req.body?.segmen,
-      req.body?.hariTidakMemesan,
-      req.body?.filterTag
-    );
+    const { segmen, hariTidakMemesan, filterTag } = parseSegment(req.body?.segmen);
     const channel = parseChannel(req.body?.channel);
     if (!judul || !subjek || !isi) {
       throw errorResponse('Judul, subjek, dan isi kampanye wajib diisi', 400);
@@ -145,7 +132,7 @@ router.post('/', async (req: AuthRequest, res: Response, next) => {
       'kampanye_pelanggan',
       AksiLog.TAMBAH,
       judul,
-      `Draft kampanye CRM dibuat (${channel})`,
+      `Draft kampanye dibuat (${channel})`,
       campaign.id
     );
     res
@@ -153,7 +140,7 @@ router.post('/', async (req: AuthRequest, res: Response, next) => {
       .json(
         successResponse(
           campaign,
-          'Draft kampanye disimpan. Anda dapat mengirim uji coba atau langsung broadcast.'
+          'Draft kampanye disimpan. Anda dapat mengirim uji coba, membuka antrean WA, atau langsung broadcast.'
         )
       );
   } catch (error) {
@@ -167,11 +154,7 @@ router.put('/:id', async (req: AuthRequest, res: Response, next) => {
     const judul = typeof req.body?.judul === 'string' ? req.body.judul.trim() : '';
     const subjek = typeof req.body?.subjek === 'string' ? req.body.subjek.trim() : '';
     const isi = typeof req.body?.isi === 'string' ? req.body.isi.trim() : '';
-    const { segmen, hariTidakMemesan, filterTag } = parseSegment(
-      req.body?.segmen,
-      req.body?.hariTidakMemesan,
-      req.body?.filterTag
-    );
+    const { segmen, hariTidakMemesan, filterTag } = parseSegment(req.body?.segmen);
     const channel = parseChannel(req.body?.channel);
     if (!Number.isInteger(id) || id < 1 || !judul || !subjek || !isi) {
       throw errorResponse('Data draft kampanye tidak valid', 400);
@@ -191,12 +174,58 @@ router.put('/:id', async (req: AuthRequest, res: Response, next) => {
       'kampanye_pelanggan',
       AksiLog.UBAH,
       updated.judul,
-      'Draft kampanye CRM diperbarui',
+      'Draft kampanye diperbarui',
       id,
       { judul: existing.judul, subjek: existing.subjek, segmen: existing.segmen },
       { judul, subjek, segmen, channel }
     );
     res.json(successResponse(updated, 'Draft kampanye diperbarui.'));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/customer-campaigns/:id/whatsapp-queue — Antrean kirim WA 1-klik terpersonalisasi
+router.get('/:id/whatsapp-queue', async (req: AuthRequest, res: Response, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id < 1) throw errorResponse('ID kampanye tidak valid', 400);
+
+    const campaign = await prisma.kampanyePelanggan.findUnique({ where: { id } });
+    if (!campaign) throw errorResponse('Kampanye tidak ditemukan', 404);
+
+    const recipients = await resolveCampaignRecipients({ segmen: campaign.segmen });
+    const queue = recipients
+      .map((r) => {
+        const waPhone = normalizeWaPhone(r.noTelepon);
+        const renderedMessage = renderCampaignTemplate(campaign.isi, {
+          nama: r.nama,
+          menuFavorit: r.menuFavorit,
+        });
+        return {
+          pelangganId: r.id,
+          nama: r.nama,
+          noTelepon: r.noTelepon,
+          waPhone,
+          menuFavorit: r.menuFavorit[0] || null,
+          message: renderedMessage,
+          waUrl: waPhone ? `https://wa.me/${waPhone}?text=${encodeURIComponent(renderedMessage)}` : null,
+        };
+      })
+      .filter((item) => Boolean(item.waUrl));
+
+    res.json(
+      successResponse({
+        campaign: {
+          id: campaign.id,
+          judul: campaign.judul,
+          segmen: campaign.segmen,
+          channel: campaign.channel,
+        },
+        total: queue.length,
+        queue,
+      })
+    );
   } catch (error) {
     next(error);
   }
@@ -228,7 +257,7 @@ router.post('/:id/test-send', async (req: AuthRequest, res: Response, next) => {
     res.json(
       successResponse(
         result,
-        `Email uji coba berhasil dikirim ke ${recipientEmail} (${result.mode.toUpperCase()}).`
+        `Email uji coba berhasil dikirim ke ${recipientEmail}.`
       )
     );
   } catch (error) {
@@ -236,7 +265,7 @@ router.post('/:id/test-send', async (req: AuthRequest, res: Response, next) => {
   }
 });
 
-// POST /api/v1/customer-campaigns/:id/send — Broadcast nyata via Brevo Email dan/atau Push Notification
+// POST /api/v1/customer-campaigns/:id/send — Broadcast nyata via Email dan/atau Push Notification
 router.post('/:id/send', async (req: AuthRequest, res: Response, next) => {
   try {
     const id = Number(req.params.id);
@@ -250,7 +279,7 @@ router.post('/:id/send', async (req: AuthRequest, res: Response, next) => {
     res.json(
       successResponse(
         dispatched,
-        `Broadcast selesai: ${dispatched.totalTerkirim} dari ${dispatched.totalTarget} pelanggan berhasil dikirimi.`
+        `Broadcast selesai: ${dispatched.totalTerkirim} dari ${dispatched.totalTarget} pelanggan berhasil diproses.`
       )
     );
   } catch (error) {
@@ -309,7 +338,7 @@ router.delete('/:id', async (req: AuthRequest, res: Response, next) => {
       'kampanye_pelanggan',
       AksiLog.HAPUS,
       existing.judul,
-      'Kampanye CRM dihapus',
+      'Kampanye dihapus',
       id
     );
     res.json(successResponse({ id }, 'Kampanye dihapus'));

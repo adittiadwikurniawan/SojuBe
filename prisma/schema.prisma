@@ -58,11 +58,8 @@ enum StatusPembayaran {
 
 enum SegmenKampanyePelanggan {
   SEMUA_BERIZIN
-  BELUM_PERNAH_MEMESAN
-  TIDAK_MEMESAN_LAGI
-  PELANGGAN_SETIA
-  LANGGANAN_RUTIN
-  BY_TAG
+  PELANGGAN_AKTIF
+  PERLU_FOLLOW_UP
 }
 
 enum StatusKampanyePelanggan {
@@ -77,12 +74,7 @@ enum ChannelKampanye {
   EMAIL
   PUSH
   EMAIL_DAN_PUSH
-}
-
-enum StatusKomplain {
-  BARU
-  DIPROSES
-  SELESAI
+  WHATSAPP
 }
 
 enum TokenPurpose {
@@ -125,7 +117,6 @@ enum TipeAturanHarga {
   PROMO_PUBLIK
   FLASH_SALE
   GROSIR
-  MEMBER
 }
 
 enum TipePotongan {
@@ -160,7 +151,6 @@ model Pengguna {
   pushSubscriptions   PushSubscription[]
   aturanHarga         AturanHarga[]
   voucher             Voucher[]
-  komplainDitangani   KomplainPelanggan[]
 
   @@map("pengguna")
   @@index([aktif, peran])
@@ -248,7 +238,6 @@ model Pelanggan {
   promosiBerhentiPada  DateTime? @map("promosi_berhenti_pada") @db.DateTime(0)
   catatanCrm           String?   @map("catatan_crm") @db.Text
   tags                 Json?
-  tanggalLahir         DateTime? @map("tanggal_lahir") @db.Date
   unsubscribeToken     String?   @unique @map("unsubscribe_token") @db.VarChar(64)
 
   pesanan             PesananPelanggan[]
@@ -258,7 +247,6 @@ model Pelanggan {
   pushSubscriptions   PushSubscription[]
   voucherPakai        VoucherPakai[]
   logKampanye         LogPengirimanKampanye[]
-  komplain            KomplainPelanggan[]
 
   @@map("pelanggan")
   @@index([aktif, terakhirMasukPada])
@@ -310,32 +298,7 @@ model LogPengirimanKampanye {
   @@map("log_pengiriman_kampanye")
 }
 
-/// Tiket komplain & keluhan pelanggan (BARU / DIPROSES / SELESAI).
-model KomplainPelanggan {
-  id               Int            @id @default(autoincrement())
-  kode             String         @unique @db.VarChar(30)
-  pelangganId      Int            @map("pelanggan_id")
-  pesananId        Int?           @map("pesanan_id")
-  judul            String         @db.VarChar(150)
-  deskripsi        String         @db.Text
-  status           StatusKomplain @default(BARU)
-  tanggapanAdmin   String?        @map("tanggapan_admin") @db.Text
-  ditanganiOleh    Int?           @map("ditangani_oleh")
-  dibuatPada       DateTime       @default(now()) @map("dibuat_pada") @db.DateTime(0)
-  diubahPada       DateTime       @updatedAt @map("diubah_pada") @db.DateTime(0)
-  diselesaikanPada DateTime?      @map("diselesaikan_pada") @db.DateTime(0)
-
-  pelanggan Pelanggan         @relation(fields: [pelangganId], references: [id], onDelete: Cascade)
-  pesanan   PesananPelanggan? @relation(fields: [pesananId], references: [id], onDelete: SetNull)
-  penangan  Pengguna?         @relation(fields: [ditanganiOleh], references: [id], onDelete: SetNull)
-
-  @@index([status, dibuatPada])
-  @@index([pelangganId, dibuatPada])
-  @@index([pesananId])
-  @@map("komplain_pelanggan")
-}
-
-/// Pesanan storefront tanpa pembayaran online pada tahap awal.
+/// Pesanan storefront pelanggan SOJU (Midtrans Snap + verifikasi otomatis).
 model PesananPelanggan {
   id              Int                    @id @default(autoincrement())
   kode            String                 @unique @db.VarChar(30)
@@ -359,7 +322,6 @@ model PesananPelanggan {
   pelanggan    Pelanggan              @relation(fields: [pelangganId], references: [id], onDelete: Restrict)
   item         ItemPesananPelanggan[]
   voucherPakai VoucherPakai[]
-  komplain     KomplainPelanggan[]
 
   @@index([pelangganId, dibuatPada])
   @@index([status, dibuatPada])
@@ -661,32 +623,26 @@ model PushSubscription {
   @@index([endpoint(length: 191)])
 }
 
-/// Varian produk frozen food v3.0 (harga normal, batas harga minimum, dan stok freezer).
+/// Varian produk SOJU (harga normal, batas harga terendah, & status tersedia/habis).
 model ProdukVarian {
-  id           Int       @id @default(autoincrement())
-  produkId     Int       @map("produk_id")
-  namaVarian   String    @map("nama_varian") @db.VarChar(100)
-  sku          String?   @unique @db.VarChar(40)
-  harga        Decimal   @db.Decimal(15, 2)
-  hargaMinimum Decimal   @map("harga_minimum") @db.Decimal(15, 2)
-  stok         Int       @default(0)
-  stokMinimum  Int       @default(5) @map("stok_minimum")
-  beratGram    Int?      @map("berat_gram")
-  expiredPada  DateTime? @map("expired_pada") @db.DateTime(0)
-  aktif        Boolean   @default(true)
-  dibuatPada   DateTime  @default(now()) @map("dibuat_pada") @db.DateTime(0)
-  diubahPada   DateTime  @updatedAt @map("diubah_pada") @db.DateTime(0)
+  id           Int      @id @default(autoincrement())
+  produkId     Int      @map("produk_id")
+  namaVarian   String   @map("nama_varian") @db.VarChar(100)
+  harga        Decimal  @db.Decimal(15, 2)
+  hargaMinimum Decimal  @map("harga_minimum") @db.Decimal(15, 2)
+  aktif        Boolean  @default(true)
+  dibuatPada   DateTime @default(now()) @map("dibuat_pada") @db.DateTime(0)
+  diubahPada   DateTime @updatedAt @map("diubah_pada") @db.DateTime(0)
 
   produk      Produk        @relation(fields: [produkId], references: [id], onDelete: Cascade)
   aturanHarga AturanHarga[]
 
   @@unique([produkId, namaVarian])
   @@index([produkId, aktif])
-  @@index([stok, stokMinimum])
   @@map("produk_varian")
 }
 
-/// Aturan harga & promo ala Shopee Seller (Promo Publik, Flash Sale, Grosir, Diskon Member).
+/// Aturan harga & promo SOJU (Diskon Produk, Flash Sale, Harga Grosir).
 model AturanHarga {
   id             Int             @id @default(autoincrement())
   nama           String          @db.VarChar(150)
@@ -700,7 +656,6 @@ model AturanHarga {
   berlakuSampai  DateTime        @map("berlaku_sampai") @db.DateTime(0)
   kuotaTotal     Int?            @map("kuota_total")
   terpakai       Int             @default(0)
-  limitPerUser   Int?            @map("limit_per_user")
   prioritas      Int             @default(10)
   bolehDigabung  Boolean         @default(false) @map("boleh_digabung")
   aktif          Boolean         @default(true)

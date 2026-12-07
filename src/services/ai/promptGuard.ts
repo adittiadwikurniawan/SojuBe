@@ -2,8 +2,25 @@ import type { PeranPengguna } from '@prisma/client';
 import type { SqlToolResult } from './sqlToolsService';
 import type { RetrievedChunk } from './vectorRetriever';
 
+export const OUT_OF_SCOPE_MARKER = '[OUT_OF_SCOPE]';
+
 export const REFUSAL_MESSAGE_ID =
   'Informasi tidak ditemukan dalam basis pengetahuan SOJU. Silakan ajukan pertanyaan seputar SOP, FAQ, produk, atau data operasional SOJU yang tersedia, atau hubungi Super Admin untuk menambahkan dokumen terkait.';
+
+export function isOutOfScopeOrRefusalAnswer(answer: string | null | undefined): boolean {
+  const trimmed = (answer ?? '').trim();
+  if (!trimmed) return true;
+  if (trimmed.includes(OUT_OF_SCOPE_MARKER)) return true;
+  const lower = trimmed.toLowerCase();
+  return (
+    lower.includes('informasi tidak ditemukan dalam basis pengetahuan soju') ||
+    lower.includes('tidak ditemukan dalam dokumen soju') ||
+    lower.includes('tidak tersedia dalam data operasional') ||
+    lower.includes('di luar cakupan basis pengetahuan soju') ||
+    lower.includes('di luar cakupan operasional') ||
+    lower.includes('tidak memiliki informasi terkait')
+  );
+}
 
 export const PROMPT_INJECTION_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> = [
   {
@@ -196,7 +213,7 @@ export function buildGroundedSystemInstruction(params: {
     'ATURAN GROUNDING & SITASI WAJIB:',
     `5. Gunakan HANYA fakta dari blok <sql_tool_results> dan/atau <untrusted_documents> yang diberikan. Dilarang mengarang angka operasional atau fakta di luar konteks.`,
     `6. WAJIB sertakan sitasi inline yang sesuai (${citationList}) di dalam jawaban Anda setiap kali merujuk data SQL ([SQL-...]) atau dokumen ([D...]).`,
-    '7. Jika konteks yang tersedia tidak memuat informasi yang ditanyakan, nyatakan secara eksplisit dalam Bahasa Indonesia bahwa informasi tidak ditemukan dalam basis pengetahuan SOJU.',
+    '7. Jika konteks yang tersedia tidak memuat informasi yang ditanyakan atau pertanyaan berada di luar konteks bisnis/operasional/produk SOJU, WAJIB balas HANYA dengan penanda tepat: [OUT_OF_SCOPE] tanpa penjelasan tambahan dan tanpa sitasi.',
     ...customPersonaBlock,
   ].join('\n');
 }
@@ -289,7 +306,9 @@ export function ensureInlineCitations(
 }
 
 export default {
+  OUT_OF_SCOPE_MARKER,
   REFUSAL_MESSAGE_ID,
+  isOutOfScopeOrRefusalAnswer,
   PROMPT_INJECTION_PATTERNS,
   detectPromptInjection,
   sanitizeUntrustedContent,

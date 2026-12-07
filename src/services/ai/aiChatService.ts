@@ -12,6 +12,7 @@ import { classifyIntent, type IntentClassification } from './intentRouter';
 import {
   buildGroundedPrompt,
   ensureInlineCitations,
+  isOutOfScopeOrRefusalAnswer,
   REFUSAL_MESSAGE_ID,
   type ConversationHistoryTurn,
 } from './promptGuard';
@@ -445,13 +446,20 @@ export function createAiChatService(deps: AiChatServiceDependencies = {}) {
           temperature: 0.1,
         });
 
-        resolvedRoutePath = 'VECTOR_RAG';
-        citations = retrieval.citations;
-        assistantContent = ensureInlineCitations(
-          rawAnswer || REFUSAL_MESSAGE_ID,
-          grounded.expectedCitationIds
-        );
-        actions = [];
+        if (isOutOfScopeOrRefusalAnswer(rawAnswer)) {
+          resolvedRoutePath = 'REFUSAL';
+          citations = [];
+          assistantContent = REFUSAL_MESSAGE_ID;
+          actions = [];
+        } else {
+          resolvedRoutePath = 'VECTOR_RAG';
+          citations = retrieval.citations;
+          assistantContent = ensureInlineCitations(
+            rawAnswer,
+            grounded.expectedCitationIds
+          );
+          actions = [];
+        }
       }
     }
 

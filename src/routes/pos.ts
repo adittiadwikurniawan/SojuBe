@@ -64,7 +64,6 @@ router.post('/orders', async (req: AuthRequest, res: Response, next) => {
     const productMap = new Map(products.map((p) => [p.id, p]));
 
     const pricingItems: PricingItemInput[] = [];
-    const stockDeductions: Array<{ variantId: number; qty: number; label: string }> = [];
     const summaryLines: string[] = [];
 
     for (const raw of rawItems) {
@@ -95,15 +94,8 @@ router.post('/orders', async (req: AuthRequest, res: Response, next) => {
         ? `${prod.namaBarang} (${variant.namaVarian})`
         : prod.namaBarang;
 
-      if (variant && variant.stok < qty) {
-        throw errorResponse(
-          `Stok ${label} tidak mencukupi (tersisa ${variant.stok}, diminta ${qty})`,
-          400
-        );
-      }
-
-      if (variant) {
-        stockDeductions.push({ variantId: variant.id, qty, label });
+      if (variant && !variant.aktif) {
+        throw errorResponse(`Menu ${label} sedang habis atau tidak tersedia.`, 400);
       }
 
       pricingItems.push({
@@ -169,21 +161,10 @@ router.post('/orders', async (req: AuthRequest, res: Response, next) => {
       items: pricingItems,
       rules: ruleInputs,
       voucher: voucherInput,
-      isMember: req.body?.isMember === true,
     });
 
     const today = new Date();
     const result = await prisma.$transaction(async (tx) => {
-      for (const ded of stockDeductions) {
-        const updated = await tx.produkVarian.updateMany({
-          where: { id: ded.variantId, stok: { gte: ded.qty } },
-          data: { stok: { decrement: ded.qty } },
-        });
-        if (updated.count === 0) {
-          throw errorResponse(`Stok ${ded.label} berubah dan tidak mencukupi`, 409);
-        }
-      }
-
       if (pricing.voucherDipakai && foundVoucher) {
         await tx.voucher.update({
           where: { id: foundVoucher.id },
