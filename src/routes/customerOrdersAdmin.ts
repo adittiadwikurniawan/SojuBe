@@ -35,7 +35,7 @@ router.get('/', async (req: AuthRequest, res: Response, next) => {
     if (status && !validStatuses.includes(status)) throw errorResponse('Status pesanan tidak valid');
 
     if (shouldSync) {
-      await syncPendingMidtransOrders({ limit: 15 }).catch(() => {});
+      await syncPendingMidtransOrders({ limit: 10, timeoutMs: 2500 }).catch(() => {});
     }
 
     const pesanan = await prisma.pesananPelanggan.findMany({

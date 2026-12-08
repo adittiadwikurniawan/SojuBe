@@ -451,7 +451,7 @@ router.post('/:id/variants', authorizeRoles('SUPER_ADMIN'), async (req: AuthRequ
     const namaVarian = typeof req.body?.namaVarian === 'string' ? req.body.namaVarian.trim() : '';
     const harga = Number(req.body?.harga);
     const hargaMinimum =
-      req.body?.hargaMinimum !== undefined ? Number(req.body.hargaMinimum) : Math.round(harga * 0.8);
+      req.body?.hargaMinimum !== undefined ? Number(req.body.hargaMinimum) : 0;
 
     if (!namaVarian) throw errorResponse('Nama varian wajib diisi.', 400);
     if (!Number.isFinite(harga) || harga < 0 || harga > 999_999_999) {

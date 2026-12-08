@@ -49,10 +49,12 @@ import {
   MAX_IMAGE_SIZE_BYTES,
   StorageValidationError,
   buildPublicObjectUrl,
+  getBannerImageObject,
   getS3Config,
   isS3Configured,
   parseImageDataUri,
   resetS3FallbackWarning,
+  uploadBannerImage,
   uploadProductImage,
   validateImageBuffer,
 } from '../src/services/storageService';
@@ -547,5 +549,37 @@ describe('product routes S3 migration & BLOB backward compatibility', () => {
       })
     );
     warnSpy.mockRestore();
+  });
+
+  it('uploadBannerImage & getBannerImageObject support Cloudflare R2 banners/ prefix and reject invalid keys', async () => {
+    const fakeClient = {
+      send: vi.fn().mockResolvedValue({
+        ContentType: 'image/png',
+        Body: { transformToByteArray: async () => new Uint8Array(SAMPLE_PNG_BYTES) },
+      }),
+    };
+    const env = {
+      S3_BUCKET: 'soju-media',
+      S3_REGION: 'auto',
+      S3_ENDPOINT: 'https://r2.example.com',
+      S3_ACCESS_KEY_ID: 'key',
+      S3_SECRET_ACCESS_KEY: 'secret',
+      S3_PUBLIC_BASE_URL: 'https://pub.example.com',
+    } as NodeJS.ProcessEnv;
+
+    const uploaded = await uploadBannerImage(
+      { data: SAMPLE_PNG_BYTES, mime: 'image/png', timestamp: 1700000000000 },
+      { env, client: fakeClient }
+    );
+    expect(uploaded.key).toMatch(/^banners\/banner-1700000000000-[a-z0-9]+\.png$/);
+    expect(uploaded.proxyUrl).toBe(`/api/public/cms/media/banners/${uploaded.filename}`);
+
+    const fetched = await getBannerImageObject(uploaded.key, { env, client: fakeClient });
+    expect(fetched?.mime).toBe('image/png');
+    expect(fetched?.data).toEqual(SAMPLE_PNG_BYTES);
+
+    await expect(
+      getBannerImageObject('products/1-hack.png', { env, client: fakeClient })
+    ).rejects.toBeInstanceOf(StorageValidationError);
   });
 });

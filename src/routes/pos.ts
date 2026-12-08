@@ -89,7 +89,7 @@ router.post('/orders', async (req: AuthRequest, res: Response, next) => {
       const hargaNormal = variant ? Number(variant.harga) : Number(prod.hargaDefault);
       const hargaMinimum = variant
         ? Number(variant.hargaMinimum)
-        : Math.round(hargaNormal * 0.8);
+        : 0;
       const label = variant
         ? `${prod.namaBarang} (${variant.namaVarian})`
         : prod.namaBarang;

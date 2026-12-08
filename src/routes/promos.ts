@@ -216,7 +216,7 @@ router.post('/simulate', async (req: AuthRequest, res: Response, next) => {
           ? Number(it.hargaMinimum)
           : variant
             ? Number(variant.hargaMinimum)
-            : Math.round(hargaNormal * 0.8);
+            : 0;
 
       return {
         produkId,

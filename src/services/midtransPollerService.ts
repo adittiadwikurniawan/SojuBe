@@ -7,8 +7,9 @@ import {
   MidtransServiceError,
 } from './midtransService';
 
-const DEFAULT_POLL_INTERVAL_MS = 15_000;
+const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const DEFAULT_POLL_MAX_AGE_HOURS = 24;
+const PARALLEL_BATCH_SIZE = 5;
 
 export interface SyncPendingMidtransResult {
   checked: number;
@@ -55,50 +56,78 @@ export async function syncSinglePendingOrderIfNeeded(order: {
   }
 }
 
+let inFlightBatchSync: Promise<SyncPendingMidtransResult> | null = null;
+
 /**
- * Menyinkronkan semua pesanan PENDING terbaru (maks 24 jam) ke Midtrans Status API.
- * Memastikan status di localhost maupun cloud tidak pernah stuck "Menunggu Bayar"
- * setelah pelanggan menyelesaikan pembayaran di Midtrans / Simulator Sandbox.
+ * Menyinkronkan semua pesanan PENDING terbaru (maks 24 jam) ke Midtrans Status API
+ * secara paralel terbatas (batch 5) agar respons cepat dan tidak pernah memblokir
+ * endpoint Admin berlama-lama.
  */
 export async function syncPendingMidtransOrders(options?: {
   limit?: number;
   maxAgeHours?: number;
+  timeoutMs?: number;
 }): Promise<SyncPendingMidtransResult> {
   if (isMidtransMockMode()) {
     return { checked: 0, updated: 0, skipped: true };
   }
 
-  const limit = Math.max(1, Math.min(50, options?.limit ?? 20));
-  const maxAgeHours = Math.max(1, options?.maxAgeHours ?? DEFAULT_POLL_MAX_AGE_HOURS);
-  const cutoff = new Date(Date.now() - maxAgeHours * 60 * 60 * 1000);
+  const run = async (): Promise<SyncPendingMidtransResult> => {
+    const limit = Math.max(1, Math.min(50, options?.limit ?? 15));
+    const maxAgeHours = Math.max(1, options?.maxAgeHours ?? DEFAULT_POLL_MAX_AGE_HOURS);
+    const cutoff = new Date(Date.now() - maxAgeHours * 60 * 60 * 1000);
 
-  const pendingOrders = await prisma.pesananPelanggan.findMany({
-    where: {
-      paymentStatus: StatusPembayaran.PENDING,
-      status: { not: StatusPesananPelanggan.DIBATALKAN },
-      midtransOrderId: { not: null },
-      dibuatPada: { gte: cutoff },
-    },
-    select: {
-      id: true,
-      kode: true,
-      paymentStatus: true,
-      status: true,
-      midtransOrderId: true,
-    },
-    orderBy: { dibuatPada: 'desc' },
-    take: limit,
-  });
+    const pendingOrders = await prisma.pesananPelanggan.findMany({
+      where: {
+        paymentStatus: StatusPembayaran.PENDING,
+        status: { not: StatusPesananPelanggan.DIBATALKAN },
+        midtransOrderId: { not: null },
+        dibuatPada: { gte: cutoff },
+      },
+      select: {
+        id: true,
+        kode: true,
+        paymentStatus: true,
+        status: true,
+        midtransOrderId: true,
+      },
+      orderBy: { dibuatPada: 'desc' },
+      take: limit,
+    });
 
-  let updated = 0;
-  for (const order of pendingOrders) {
-    const changed = await syncSinglePendingOrderIfNeeded(order);
-    if (changed) {
-      updated += 1;
+    let updated = 0;
+    for (let i = 0; i < pendingOrders.length; i += PARALLEL_BATCH_SIZE) {
+      const batch = pendingOrders.slice(i, i + PARALLEL_BATCH_SIZE);
+      const results = await Promise.allSettled(
+        batch.map((order) => syncSinglePendingOrderIfNeeded(order))
+      );
+      for (const r of results) {
+        if (r.status === 'fulfilled' && r.value) {
+          updated += 1;
+        }
+      }
     }
+
+    return { checked: pendingOrders.length, updated, skipped: false };
+  };
+
+  if (!inFlightBatchSync) {
+    inFlightBatchSync = run().finally(() => {
+      inFlightBatchSync = null;
+    });
   }
 
-  return { checked: pendingOrders.length, updated, skipped: false };
+  const timeoutMs = options?.timeoutMs;
+  if (typeof timeoutMs === 'number' && timeoutMs > 0) {
+    return Promise.race([
+      inFlightBatchSync,
+      new Promise<SyncPendingMidtransResult>((resolve) =>
+        setTimeout(() => resolve({ checked: 0, updated: 0, skipped: false }), timeoutMs)
+      ),
+    ]);
+  }
+
+  return inFlightBatchSync;
 }
 
 let pollerTimer: ReturnType<typeof setInterval> | null = null;
@@ -112,7 +141,7 @@ export function startMidtransBackgroundPoller(): void {
 
   const configuredInterval = Number(process.env.MIDTRANS_POLL_INTERVAL_MS);
   const intervalMs =
-    Number.isFinite(configuredInterval) && configuredInterval >= 5_000
+    Number.isFinite(configuredInterval) && configuredInterval >= 3_000
       ? configuredInterval
       : DEFAULT_POLL_INTERVAL_MS;
 

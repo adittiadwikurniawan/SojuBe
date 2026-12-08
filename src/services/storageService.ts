@@ -178,7 +178,7 @@ export const uploadProductImage = async (
     throw new StorageValidationError('Konfigurasi S3 storage belum lengkap', 500);
   }
 
-  const validated = validateImageBuffer(input.data, input.mime);
+  const validated = validateImageBuffer(input.data, input.mime || '');
   const ext = ALLOWED_IMAGE_MIME_TO_EXT[validated.mime];
   const timestamp = input.timestamp ?? Date.now();
   const key = `products/${input.productId}-${timestamp}.${ext}`;
@@ -202,17 +202,69 @@ export const uploadProductImage = async (
   };
 };
 
+export interface UploadBannerImageInput {
+  data: Buffer;
+  mime?: string;
+  timestamp?: number;
+}
+
+export interface UploadBannerImageResult extends UploadProductImageResult {
+  filename: string;
+  proxyUrl: string;
+}
+
+export const uploadBannerImage = async (
+  input: UploadBannerImageInput,
+  options?: {
+    env?: NodeJS.ProcessEnv;
+    client?: S3ClientLike;
+  }
+): Promise<UploadBannerImageResult> => {
+  const config = getS3Config(options?.env);
+  if (!config) {
+    throw new StorageValidationError('Konfigurasi R2/S3 storage belum lengkap', 500);
+  }
+
+  const validated = validateImageBuffer(input.data, input.mime || '');
+  const ext = ALLOWED_IMAGE_MIME_TO_EXT[validated.mime];
+  const timestamp = input.timestamp ?? Date.now();
+  const suffix = Math.random().toString(36).slice(2, 8);
+  const filename = `banner-${timestamp}-${suffix}.${ext}`;
+  const key = `banners/${filename}`;
+
+  const client = options?.client ?? createS3Client(config);
+  await client.send(
+    new PutObjectCommand({
+      Bucket: config.bucket,
+      Key: key,
+      Body: validated.data,
+      ContentType: validated.mime,
+    })
+  );
+
+  const url = buildPublicObjectUrl(config, key);
+  return {
+    key,
+    filename,
+    url,
+    proxyUrl: `/api/public/cms/media/banners/${filename}`,
+    mime: validated.mime,
+    size: validated.data.length,
+  };
+};
+
 export interface GetProductImageResult {
   data: Buffer;
   mime: string;
 }
 
-export const getProductImageObject = async (
+const getStorageImageByPattern = async (
   key: string,
-  options?: { env?: NodeJS.ProcessEnv }
+  pattern: RegExp,
+  options?: { env?: NodeJS.ProcessEnv; client?: S3ClientLike }
 ): Promise<GetProductImageResult | null> => {
   const cleanKey = key.replace(/^\/+/, '');
-  if (!/^products\/[a-zA-Z0-9._-]+$/.test(cleanKey)) {
+  if (!pattern.test(cleanKey)) {
     throw new StorageValidationError('Key gambar tidak valid', 400);
   }
 
@@ -221,9 +273,9 @@ export const getProductImageObject = async (
     return null;
   }
 
-  const client = createS3Client(config);
+  const client = options?.client ?? createS3Client(config);
   try {
-    const response = await client.send(
+    const response: any = await client.send(
       new GetObjectCommand({
         Bucket: config.bucket,
         Key: cleanKey,
@@ -244,3 +296,15 @@ export const getProductImageObject = async (
     throw err;
   }
 };
+
+export const getProductImageObject = async (
+  key: string,
+  options?: { env?: NodeJS.ProcessEnv; client?: S3ClientLike }
+): Promise<GetProductImageResult | null> =>
+  getStorageImageByPattern(key, /^products\/[a-zA-Z0-9._-]+$/, options);
+
+export const getBannerImageObject = async (
+  key: string,
+  options?: { env?: NodeJS.ProcessEnv; client?: S3ClientLike }
+): Promise<GetProductImageResult | null> =>
+  getStorageImageByPattern(key, /^banners\/[a-zA-Z0-9._-]+$/, options);

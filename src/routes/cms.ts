@@ -1,13 +1,91 @@
-import { Router, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
+import multer from 'multer';
 import { authenticate, authorizeRoles, AuthRequest } from '../middleware/auth';
 import { successResponse, errorResponse } from '../utils/response';
 import prisma from '../utils/database';
 import { logManualAction } from '../services/auditLogService';
 import { AksiLog } from '@prisma/client';
+import {
+  MAX_IMAGE_SIZE_BYTES,
+  StorageValidationError,
+  parseImageDataUri,
+  uploadBannerImage,
+} from '../services/storageService';
 
 const router = Router();
 
+const bannerUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_IMAGE_SIZE_BYTES },
+});
+
+const optionalBannerUpload = (req: Request, res: Response, next: NextFunction) => {
+  if (!req.is('multipart/form-data')) {
+    return next();
+  }
+  bannerUpload.single('gambar')(req, res, (err: unknown) => {
+    if (!err) return next();
+    if (err instanceof multer.MulterError) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return next(errorResponse('Ukuran gambar banner maksimal 5 MB', 400));
+      }
+      return next(errorResponse(err.message || 'Upload gambar banner tidak valid', 400));
+    }
+    return next(err);
+  });
+};
+
 router.use(authenticate, authorizeRoles('ADMIN', 'SUPER_ADMIN'));
+
+// POST /cms/banners/upload — Upload foto banner slider beranda ke R2/S3 (mengembalikan URL proxy aman)
+router.post('/banners/upload', optionalBannerUpload, async (req: AuthRequest, res: Response, next) => {
+  try {
+    let buffer: Buffer | null = null;
+    let mime: string | undefined;
+
+    if (req.file?.buffer) {
+      buffer = req.file.buffer;
+      mime = req.file.mimetype;
+    } else if (typeof req.body?.gambar === 'string' && req.body.gambar.trim().startsWith('data:')) {
+      const parsed = parseImageDataUri(req.body.gambar.trim());
+      if (!parsed) {
+        throw errorResponse('Format gambar banner tidak valid. Gunakan PNG, JPG, atau WebP.', 400);
+      }
+      buffer = parsed.data;
+      mime = parsed.mime;
+    }
+
+    if (!buffer) {
+      throw errorResponse('File gambar banner wajib diunggah (PNG, JPG, atau WebP, maks 5 MB).', 400);
+    }
+
+    const uploaded = await uploadBannerImage({ data: buffer, mime });
+
+    await logManualAction(
+      req.user!.id,
+      'cms_content',
+      AksiLog.TAMBAH,
+      uploaded.filename,
+      `Upload foto banner slider: ${uploaded.key}`
+    );
+
+    res.status(201).json(
+      successResponse({
+        key: uploaded.key,
+        filename: uploaded.filename,
+        url: uploaded.proxyUrl,
+        directUrl: uploaded.url,
+        mime: uploaded.mime,
+        size: uploaded.size,
+      })
+    );
+  } catch (error) {
+    if (error instanceof StorageValidationError) {
+      return next(errorResponse(error.message, error.status));
+    }
+    next(error);
+  }
+});
 
 
 // ================= CMS CONTENT =================

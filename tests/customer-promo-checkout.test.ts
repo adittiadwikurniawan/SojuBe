@@ -281,4 +281,53 @@ describe('Customer Storefront Promo Badges & Checkout Voucher', () => {
       })
     );
   });
+
+  it('POST /api/customer/checkout/preview allows >20% voucher discount (e.g. 50%) when product has no explicit hargaMinimum', async () => {
+    const token = makeCustomerToken(7, 'pembeli@soju.test');
+    prismaMock.pelanggan.findUnique.mockResolvedValue({
+      id: 7,
+      aktif: true,
+      keranjang: [{ productId: 20, varian: '', jumlah: 1, catatan: '' }],
+    });
+    prismaMock.produk.findMany.mockResolvedValue([
+      {
+        id: 20,
+        namaBarang: 'Sosis Solo Jumbo',
+        varian: null,
+        satuan: 'pack',
+        hargaDefault: new Prisma.Decimal(40000),
+        gambar: null,
+        varianList: [],
+      },
+    ]);
+    prismaMock.aturanHarga.findMany.mockResolvedValue([]);
+    const voucher50 = {
+      id: 21,
+      kode: 'DISKON50',
+      nama: 'Diskon Setengah Harga',
+      tipePotongan: 'PERSEN',
+      nilai: new Prisma.Decimal(50),
+      minBelanja: new Prisma.Decimal(0),
+      maksPotongan: null,
+      ...activeWindow,
+      kuotaTotal: 100,
+      terpakai: 0,
+      limitPerUser: 5,
+      bolehDigabung: false,
+      aktif: true,
+    };
+    prismaMock.voucher.findUnique.mockResolvedValue(voucher50);
+    prismaMock.voucher.findMany.mockResolvedValue([voucher50]);
+
+    const res = await request(app)
+      .post('/api/customer/checkout/preview')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ voucherKode: 'DISKON50' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.subtotalNormal).toBe(40000);
+    // Harus penuh 50% (Rp 20.000), BUKAN mentok 20% (Rp 8.000)
+    expect(res.body.data.diskonVoucher).toBe(20000);
+    expect(res.body.data.totalAkhir).toBe(20000);
+  });
 });

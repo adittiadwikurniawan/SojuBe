@@ -167,7 +167,7 @@ export function computePublicProductPromo(
     variants.find((v) => Math.round(Number(v.harga)) === hargaNormal) ?? variants[0] ?? null;
   const hargaMinimum = matchingVariant
     ? Math.min(hargaNormal, Math.round(Number(matchingVariant.hargaMinimum) || 0))
-    : Math.round(hargaNormal * 0.8);
+    : 0;
 
   const unitPublicRules = activeRules.filter(
     (r) => r.tipe === 'FLASH_SALE' || r.tipe === 'PROMO_PUBLIK'
@@ -283,7 +283,7 @@ export async function evaluateCustomerCartPricing(params: {
     );
     const hargaMinimum = Math.min(
       hargaNormal,
-      Math.round(matchedVariant ? Number(matchedVariant.hargaMinimum) : hargaNormal * 0.8)
+      Math.round(matchedVariant ? Number(matchedVariant.hargaMinimum) : 0)
     );
 
     resolvedItems.push({
