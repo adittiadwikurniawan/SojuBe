@@ -130,12 +130,34 @@ export const getActiveSseConnectionCount = (): number => {
   return total;
 };
 
+export interface WebPushDispatchResult {
+  configured: boolean;
+  attempted: number;
+  succeeded: number;
+  errors: string[];
+}
+
+export const getActiveSseClientCountForTarget = (
+  targetType: TokenTargetType,
+  targetId: number
+): number => {
+  const key = clientKey(targetType, targetId);
+  return sseClients.get(key)?.size ?? 0;
+};
+
 export const dispatchWebPush = async (
   targetType: TokenTargetType,
   targetId: number,
   payload: { title: string; body: string; url?: string | null; tipe?: string }
-): Promise<void> => {
-  if (!isWebPushConfigured() || !hasPushSubscriptionModel()) return;
+): Promise<WebPushDispatchResult> => {
+  const configured = isWebPushConfigured();
+  if (!configured || !hasPushSubscriptionModel()) {
+    return { configured, attempted: 0, succeeded: 0, errors: [] };
+  }
+
+  const errors: string[] = [];
+  let attempted = 0;
+  let succeeded = 0;
 
   try {
     const where =
@@ -145,7 +167,9 @@ export const dispatchWebPush = async (
 
     const subscriptions = await prisma.pushSubscription.findMany({ where });
     const webSubs = subscriptions.filter((sub) => sub.endpoint && sub.p256dh && sub.auth);
-    if (webSubs.length === 0) return;
+    if (webSubs.length === 0) {
+      return { configured, attempted: 0, succeeded: 0, errors: [] };
+    }
 
     webpush.setVapidDetails(getVapidSubject(), getVapidPublicKey(), getVapidPrivateKey());
 
@@ -156,6 +180,7 @@ export const dispatchWebPush = async (
       tipe: payload.tipe || 'INFO',
     });
 
+    attempted = webSubs.length;
     await Promise.allSettled(
       webSubs.map(async (sub) => {
         try {
@@ -169,19 +194,26 @@ export const dispatchWebPush = async (
             },
             pushPayload
           );
+          succeeded += 1;
         } catch (err: any) {
           const statusCode = Number(err?.statusCode || err?.status || 0);
+          const msg = String(err?.body || err?.message || `HTTP ${statusCode || 'error'}`).slice(0, 140);
+          errors.push(msg);
           if (statusCode === 404 || statusCode === 410) {
             await prisma.pushSubscription.delete({ where: { id: sub.id } }).catch(() => undefined);
           }
         }
       })
     );
-  } catch (err) {
+  } catch (err: any) {
+    const msg = String(err?.message || 'Gagal mengirim Web Push').slice(0, 140);
+    errors.push(msg);
     if (process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true') {
       console.error('[Notifikasi] Gagal mengirim Web Push:', err);
     }
   }
+
+  return { configured, attempted, succeeded, errors };
 };
 
 export const notifyStaffUser = async (

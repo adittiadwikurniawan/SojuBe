@@ -5,6 +5,9 @@ import { authenticateCustomer, CustomerRequest } from '../middleware/customerAut
 import prisma from '../utils/database';
 import { errorResponse, successResponse } from '../utils/response';
 import {
+  broadcastSse,
+  dispatchWebPush,
+  getActiveSseClientCountForTarget,
   getVapidPublicKey,
   isWebPushConfigured,
   registerSseClient,
@@ -199,6 +202,53 @@ function createNotificationRouter(targetType: TokenTargetType): Router {
 
       await prisma.pushSubscription.deleteMany({ where });
       res.json(successResponse(null, 'Langganan notifikasi dinonaktifkan'));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // POST /test-push — kirim notifikasi uji coba nyata (DB + SSE + Web Push) untuk akun ini
+  router.post('/test-push', async (req: Request, res: Response, next) => {
+    try {
+      const ownerId = getOwnerId(req, targetType);
+      const actionUrl =
+        targetType === 'ADMIN' ? '/dashboard/orders' : '/dashboard-customer/pesanan';
+      const title = 'Notifikasi SOJU Aktif!';
+      const body =
+        targetType === 'ADMIN'
+          ? 'Notifikasi pesanan masuk & pembayaran pelanggan sudah aktif di perangkat ini.'
+          : 'Notifikasi status pesanan & promo SOJU sudah aktif di perangkat ini.';
+
+      const created = await prisma.notifikasi.create({
+        data: {
+          targetType,
+          penggunaId: targetType === 'ADMIN' ? ownerId : null,
+          pelangganId: targetType === 'CUSTOMER' ? ownerId : null,
+          tipe: 'TES_NOTIFIKASI',
+          judul: title,
+          pesan: body,
+          actionUrl,
+        },
+      });
+
+      broadcastSse(targetType, ownerId, 'notification', created);
+      const pushResult = await dispatchWebPush(targetType, ownerId, {
+        title,
+        body,
+        url: actionUrl,
+        tipe: 'TES_NOTIFIKASI',
+      });
+
+      res.status(201).json(
+        successResponse(
+          {
+            notification: created,
+            sseClients: getActiveSseClientCountForTarget(targetType, ownerId),
+            webPush: pushResult,
+          },
+          'Notifikasi uji coba berhasil dikirim'
+        )
+      );
     } catch (error) {
       next(error);
     }
