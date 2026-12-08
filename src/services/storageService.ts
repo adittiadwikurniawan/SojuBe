@@ -1,4 +1,4 @@
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
 export const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 
@@ -137,6 +137,8 @@ export const createS3Client = (config: S3StorageConfig): S3Client => {
     region: config.region,
     endpoint: config.endpoint,
     forcePathStyle: config.forcePathStyle,
+    requestChecksumCalculation: 'WHEN_REQUIRED',
+    responseChecksumValidation: 'WHEN_REQUIRED',
     credentials: {
       accessKeyId: config.accessKeyId,
       secretAccessKey: config.secretAccessKey,
@@ -198,4 +200,47 @@ export const uploadProductImage = async (
     mime: validated.mime,
     size: validated.data.length,
   };
+};
+
+export interface GetProductImageResult {
+  data: Buffer;
+  mime: string;
+}
+
+export const getProductImageObject = async (
+  key: string,
+  options?: { env?: NodeJS.ProcessEnv }
+): Promise<GetProductImageResult | null> => {
+  const cleanKey = key.replace(/^\/+/, '');
+  if (!/^products\/[a-zA-Z0-9._-]+$/.test(cleanKey)) {
+    throw new StorageValidationError('Key gambar tidak valid', 400);
+  }
+
+  const config = getS3Config(options?.env);
+  if (!config) {
+    return null;
+  }
+
+  const client = createS3Client(config);
+  try {
+    const response = await client.send(
+      new GetObjectCommand({
+        Bucket: config.bucket,
+        Key: cleanKey,
+      })
+    );
+    if (!response.Body) {
+      return null;
+    }
+    const bytes = await response.Body.transformToByteArray();
+    return {
+      data: Buffer.from(bytes),
+      mime: response.ContentType || 'application/octet-stream',
+    };
+  } catch (err: any) {
+    if (err?.name === 'NoSuchKey' || err?.$metadata?.httpStatusCode === 404) {
+      return null;
+    }
+    throw err;
+  }
 };

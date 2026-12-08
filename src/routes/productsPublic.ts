@@ -5,6 +5,7 @@ import {
   computePublicProductPromo,
   toPricingRuleInput,
 } from '../services/customerPricingService';
+import { getProductImageObject } from '../services/storageService';
 
 const router = Router();
 
@@ -91,6 +92,26 @@ router.get('/', async (req: Request, res: Response, next) => {
     const enriched = products.map((product) => sanitizePublicProduct(product, ruleInputs, now));
 
     res.json(successResponse(enriched));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /public/products/media/products/:filename - Proxy gambar R2/S3 agar tidak terkena blokir DNS ISP
+router.get('/media/products/:filename', async (req: Request, res: Response, next) => {
+  try {
+    const filename = String(req.params.filename || '').trim();
+    if (!/^[a-zA-Z0-9._-]+$/.test(filename)) {
+      throw errorResponse('Nama file tidak valid', 400);
+    }
+    const object = await getProductImageObject(`products/${filename}`);
+    if (!object) {
+      throw errorResponse('Gambar tidak ditemukan', 404);
+    }
+    res
+      .type(object.mime)
+      .set('Cache-Control', 'public, max-age=31536000, immutable')
+      .send(object.data);
   } catch (error) {
     next(error);
   }
