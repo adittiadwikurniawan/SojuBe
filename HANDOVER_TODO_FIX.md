@@ -4,38 +4,30 @@ Dokumen ini merangkum status terbaru branch `main` (hasil stabilisasi **SOJU FnB
 
 ---
 
-## Status Terakhir Sebelum Handover
+## Status Terakhir (SOJU FnB v3.2 — Production Ready)
 - `npx prisma validate` & `npx prisma migrate deploy` (`20261207030000_stabilize_cleanup_schema`): **OK**
+- `npm run prisma:migrate-s3`: **OK (0 baris legacy BLOB tersisa — semua foto di Supabase S3)**
 - `npm run build`: **0 error**
-- `npm test`: **25/25 suite, 261/261 test PASS**
+- `npm test`: **25/25 suite, 262/262 test PASS**
+- `npm run test:rag`: **1/1 suite, 18/18 test PASS**
 - Sudah tersedia:
-  - Pemisahan sesi Admin vs Pelanggan (`soju_admin_access` vs `soju_customer_access`), rate limiter gagal login, validasi sandi kuat.
-  - Background poller Midtrans 15 detik (`src/services/midtransPollerService.ts`), parameter `?sync=1`, dan guard `409 Conflict` larangan status `SELESAI` sebelum `PAID`.
-  - AI RAG anti-halusinasi 3 lapis, kanal Broadcast WhatsApp (`/api/v1/customer-campaigns/:id/whatsapp-queue`), serta endpoint `POST /api/v1/notifications/test-push` & `POST /api/customer/notifications/test-push`.
+  - Pemisahan sesi Admin vs Pelanggan (`soju_admin_access` vs `soju_customer_access`), rate limiter gagal login, validasi sandi kuat, dan `POST /api/v1/auth/unified-forgot-password`.
+  - Background poller Midtrans 15 detik (`src/services/midtransPollerService.ts`), parameter `?sync=1`, per-order mutex & atomic conditional claim di `applyMidtransPaymentUpdate`, guard `409 Conflict` larangan status `SELESAI` sebelum `PAID`.
+  - AI RAG anti-halusinasi 3 lapis, kanal Broadcast WhatsApp (`/api/v1/customer-campaigns/:id/whatsapp-queue`), payload Web Push lengkap dengan `meta` (`pesananId`, `kode`), serta endpoint `POST /api/v1/notifications/test-push` & `POST /api/customer/notifications/test-push`.
 
 ---
 
-## 1. Error / Bug Nyata yang Perlu Diperbaiki (Prioritas Tinggi)
+## 1. Status Perbaikan Bug Prioritas Tinggi
 
-### `[BUG-BE-1]` Endpoint `POST /api/customer/pesanan/:id/sync-payment` Mengembalikan HTTP 500
-- **Lokasi:**
-  - `src/routes/customer.ts` (baris 530–612)
-  - `src/services/midtransService.ts` (`fetchMidtransTransactionStatus`, `applyMidtransPaymentUpdate`)
-- **Gejala:**
-  - Di halaman pembayaran Web (`PSN-1796711007030-924520`), saat pelanggan klik **"Saya Sudah Bayar · Cek Status"** atau saat sinkronisasi status berjalan, server membalas HTTP 500 sehingga UI menampilkan *"Kendala pembayaran — Terjadi gangguan pada server kami."*
-- **Penyebab & Langkah Perbaikan:**
-  1. Cek log error terminal Backend saat `POST /api/customer/pesanan/:id/sync-payment` dipanggil.
-  2. Di `src/routes/customer.ts` baris 569–581, hanya `MidtransServiceError` dengan `status === 404` yang ditangani secara halus; error lain dari Midtrans API (mis. 401 karena `MIDTRANS_SERVER_KEY` salah/kadaluwarsa, timeout, atau 400/412 dari Midtrans Sandbox) langsung dilempar ke `mapServiceError(error)` menjadi 500. Tangani error Midtrans secara spesifik dan kembalikan pesan yang jelas tanpa crash 500.
-  3. Periksa kemungkinan race condition di `applyMidtransPaymentUpdate()` saat `sync-payment` dari pelanggan berjalan bersamaan dengan background poller `src/services/midtransPollerService.ts` (mis. duplikat update status/transaksi kas otomatis). Pastikan proses update bersifat idempoten dan aman terhadap concurrency.
+### `[BUG-BE-1]` ✅ SELESAI — Endpoint `POST /api/customer/pesanan/:id/sync-payment` Anti-500 & Concurrency Safe
+- **Perbaikan yang diterapkan:**
+  1. `src/services/midtransService.ts`: Menambahkan mutex per-order (`inFlightOrderUpdates`), klaim atomik bersyarat (`updateMany` where `paymentStatus != PAID`), dan penanganan idempoten `P2002` saat membuat `transaksi`.
+  2. `src/routes/customer.ts`: Mendukung flag `silent`, menangani error non-404 `MidtransServiceError` secara ramah tanpa crash 500, serta membaca ulang status pesanan bila terjadi race (mengembalikan 200 bila sudah `PAID`).
+  3. `tests/midtrans-webhook.test.ts`: Menambahkan unit test concurrency atomic claim.
 
-### `[BUG-BE-2]` Payload Web Push Belum Menyertakan `meta` (`pesananId`, `kode`) untuk Aksi Cepat
-- **Lokasi:**
-  - `src/services/notificationService.ts` (`dispatchWebPush`, baris 148–217; `notifyStaffUser`, baris 219–254)
-- **Gejala:**
-  - Saat ini Web Push hanya mengirim `{ title, body, url, tipe }`, belum mengirim `meta` (`pesananId`, `kode`) sehingga Service Worker Web belum bisa memasang tombol aksi **"Konfirmasi / Proses Pesanan"** langsung dari popup notifikasi OS.
-- **Langkah Perbaikan:**
-  1. Teruskan field `meta` (minimal `pesananId` dan `kode`) ke `pushPayload` di `dispatchWebPush`.
-  2. Pastikan `notifyAllStaff` untuk event `PESANAN_BARU` dan `PEMBAYARAN_LUNAS` selalu mengisi `meta: { pesananId, kode }` secara konsisten.
+### `[BUG-BE-2]` ✅ SELESAI — Payload Web Push Menyertakan `meta` (`pesananId`, `kode`)
+- **Perbaikan yang diterapkan:**
+  - `src/services/notificationService.ts`: `dispatchWebPush` meneruskan `meta` (`pesananId`, `kode`, dll.) dari `notifyStaffUser` dan `notifyCustomer` ke payload JSON Web Push sehingga Service Worker Web bisa memasang tombol aksi cepat.
 
 ---
 

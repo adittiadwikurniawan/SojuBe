@@ -148,7 +148,13 @@ export const getActiveSseClientCountForTarget = (
 export const dispatchWebPush = async (
   targetType: TokenTargetType,
   targetId: number,
-  payload: { title: string; body: string; url?: string | null; tipe?: string }
+  payload: {
+    title: string;
+    body: string;
+    url?: string | null;
+    tipe?: string;
+    meta?: Record<string, unknown> | null;
+  }
 ): Promise<WebPushDispatchResult> => {
   const configured = isWebPushConfigured();
   if (!configured || !hasPushSubscriptionModel()) {
@@ -178,6 +184,7 @@ export const dispatchWebPush = async (
       body: payload.body,
       url: payload.url || '/',
       tipe: payload.tipe || 'INFO',
+      meta: payload.meta ?? null,
     });
 
     attempted = webSubs.length;
@@ -242,6 +249,7 @@ export const notifyStaffUser = async (
       body: created.pesan,
       url: created.actionUrl,
       tipe: created.tipe,
+      meta: input.meta ?? null,
     });
 
     return created;
@@ -306,6 +314,7 @@ export const notifyCustomer = async (
       body: created.pesan,
       url: created.actionUrl,
       tipe: created.tipe,
+      meta: input.meta ?? null,
     });
 
     return created;

@@ -15,6 +15,7 @@
     "prisma:seed-ai": "tsx prisma/seed-ai.ts",
     "prisma:sync-labels": "tsx prisma/sync-friendly-labels.ts",
     "prisma:sync-variants": "tsx prisma/migrate-v3-variants.ts",
+    "prisma:migrate-s3": "tsx prisma/migrate-blob-to-s3.ts",
     "prisma:set-super-admin": "tsx prisma/set-super-admin.ts",
     "db:bootstrap:prod": "prisma migrate deploy && tsx prisma/seed.ts && tsx prisma/sync-friendly-labels.ts && tsx prisma/migrate-v3-variants.ts && tsx prisma/seed-ai.ts"
   },

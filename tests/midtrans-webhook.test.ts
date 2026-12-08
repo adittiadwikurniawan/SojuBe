@@ -335,5 +335,56 @@ describe('Midtrans Snap Service & Webhook SHA-512', () => {
       expect(res.body.data.paymentStatus).toBe(StatusPembayaran.EXPIRED);
       expect(res.body.data.status).toBe(StatusPesananPelanggan.DIBATALKAN);
     });
+
+    it('handles concurrent PAID settlement atomically without duplicate transaksi creation', async () => {
+      vi.spyOn(prisma.pesananPelanggan, 'findFirst').mockResolvedValueOnce({
+        id: 23,
+        kode: 'PSN-RACE-23',
+        namaPenerima: 'Sinta',
+        total: 50000,
+        paymentStatus: StatusPembayaran.PENDING,
+        status: StatusPesananPelanggan.MENUNGGU_KONFIRMASI,
+        paidAt: null,
+      } as never);
+
+      const updateManyMock = vi.fn().mockResolvedValue({ count: 0 });
+      const findUniqueMock = vi.fn().mockResolvedValue({
+        id: 23,
+        kode: 'PSN-RACE-23',
+        paymentStatus: StatusPembayaran.PAID,
+        status: StatusPesananPelanggan.MENUNGGU_KONFIRMASI,
+        paymentMethod: 'qris',
+        paidAt: new Date(),
+      });
+      const createTxMock = vi.fn();
+
+      vi.spyOn(prisma, '$transaction').mockImplementationOnce(async (fn: any) =>
+        fn({
+          pesananPelanggan: { updateMany: updateManyMock, findUnique: findUniqueMock },
+          transaksi: { create: createTxMock },
+        })
+      );
+
+      const sig = computeMidtransSignature({
+        orderId: 'PSN-RACE-23',
+        statusCode: '200',
+        grossAmount: '50000.00',
+        serverKey: TEST_SERVER_KEY,
+      });
+
+      const res = await request(app).post('/api/webhooks/midtrans').send({
+        order_id: 'PSN-RACE-23',
+        status_code: '200',
+        gross_amount: '50000.00',
+        signature_key: sig,
+        transaction_status: 'settlement',
+        payment_type: 'qris',
+      });
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.alreadyProcessed).toBe(true);
+      expect(updateManyMock).toHaveBeenCalledTimes(1);
+      expect(createTxMock).not.toHaveBeenCalled();
+    });
   });
 });

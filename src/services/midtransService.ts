@@ -387,7 +387,9 @@ export interface ApplyMidtransPaymentResult {
   ignored: boolean;
 }
 
-export const applyMidtransPaymentUpdate = async (params: {
+const inFlightOrderUpdates = new Map<string, Promise<ApplyMidtransPaymentResult>>();
+
+const applyMidtransPaymentUpdateInternal = async (params: {
   orderId: string;
   transactionStatus: string;
   fraudStatus?: string;
@@ -437,6 +439,8 @@ export const applyMidtransPaymentUpdate = async (params: {
   const now = new Date();
   const sourceLabel = params.sourceLabel || 'Webhook Midtrans';
 
+  let alreadyProcessedInTx = false;
+
   const updatedOrder = await prisma.$transaction(async (tx) => {
     // Saat Midtrans lunas (PAID), status pesanan tetap MENUNGGU_KONFIRMASI agar dapur/admin
     // mengonfirmasi pesanan secara manual sebelum mulai diproses.
@@ -447,15 +451,67 @@ export const applyMidtransPaymentUpdate = async (params: {
         ? StatusPesananPelanggan.DIBATALKAN
         : order.status;
 
-    const updated = await tx.pesananPelanggan.update({
-      where: { id: order.id },
-      data: {
-        paymentStatus: mappedPaymentStatus,
-        paymentMethod: paymentType,
+    const updatePayload = {
+      paymentStatus: mappedPaymentStatus,
+      paymentMethod: paymentType,
+      status: nextOrderStatus,
+      paidAt: mappedPaymentStatus === StatusPembayaran.PAID ? now : order.paidAt,
+    };
+
+    let updated: {
+      id: number;
+      kode: string;
+      paymentStatus: StatusPembayaran;
+      status: StatusPesananPelanggan;
+      paymentMethod: string | null;
+      paidAt: Date | null;
+    };
+
+    if (
+      mappedPaymentStatus === StatusPembayaran.PAID &&
+      typeof tx.pesananPelanggan.updateMany === 'function'
+    ) {
+      // Klaim atomik: mencegah duplikasi transaksi & P2002 jika sync-payment + poller/webhook bersamaan.
+      const claimed = await tx.pesananPelanggan.updateMany({
+        where: {
+          id: order.id,
+          paymentStatus: { not: StatusPembayaran.PAID },
+        },
+        data: updatePayload,
+      });
+
+      if (claimed.count === 0) {
+        alreadyProcessedInTx = true;
+        const latest =
+          typeof tx.pesananPelanggan.findUnique === 'function'
+            ? await tx.pesananPelanggan.findUnique({ where: { id: order.id } })
+            : null;
+        return (
+          latest ?? {
+            id: order.id,
+            kode: order.kode,
+            paymentStatus: StatusPembayaran.PAID,
+            status: order.status,
+            paymentMethod: paymentType,
+            paidAt: order.paidAt ?? now,
+          }
+        );
+      }
+
+      updated = {
+        id: order.id,
+        kode: order.kode,
+        paymentStatus: StatusPembayaran.PAID,
         status: nextOrderStatus,
-        paidAt: mappedPaymentStatus === StatusPembayaran.PAID ? now : order.paidAt,
-      },
-    });
+        paymentMethod: paymentType,
+        paidAt: now,
+      };
+    } else {
+      updated = await tx.pesananPelanggan.update({
+        where: { id: order.id },
+        data: updatePayload,
+      });
+    }
 
     if (mappedPaymentStatus === StatusPembayaran.PAID) {
       const [jenisPemasukan, systemActor] = await Promise.all([
@@ -470,26 +526,55 @@ export const applyMidtransPaymentUpdate = async (params: {
       ]);
 
       if (jenisPemasukan && systemActor) {
-        const txKode = await generateReadableTransactionCode(tx, 'PEMASUKAN', now, order.kode);
-        const createdTx = await tx.transaksi.create({
-          data: {
-            kode: txKode,
-            tanggal: now,
-            unitBisnis: jenisPemasukan.unitBisnis || 'Storefront',
-            jenisTransaksiId: jenisPemasukan.id,
-            namaTransaksi: jenisPemasukan.namaTransaksi,
-            detail: `Pembayaran Midtrans (${paymentType}) Pesanan #${order.kode} - ${order.namaPenerima}`,
-            jenisKas: `Midtrans (${paymentType})`,
-            nominal: order.total,
-            sumberInput: SumberInput.MANUAL,
-            dibuatOleh: systemActor.id,
-            customData: {
-              midtransOrderId: params.orderId,
-              paymentType,
-              pesananKode: order.kode,
-            } as Prisma.InputJsonValue,
-          },
-        });
+        const baseTxKode = await generateReadableTransactionCode(tx, 'PEMASUKAN', now, order.kode);
+        let txKode = baseTxKode;
+        let createdTx: { id: number; kode: string };
+        try {
+          createdTx = await tx.transaksi.create({
+            data: {
+              kode: txKode,
+              tanggal: now,
+              unitBisnis: jenisPemasukan.unitBisnis || 'Storefront',
+              jenisTransaksiId: jenisPemasukan.id,
+              namaTransaksi: jenisPemasukan.namaTransaksi,
+              detail: `Pembayaran Midtrans (${paymentType}) Pesanan #${order.kode} - ${order.namaPenerima}`,
+              jenisKas: `Midtrans (${paymentType})`,
+              nominal: order.total,
+              sumberInput: SumberInput.MANUAL,
+              dibuatOleh: systemActor.id,
+              customData: {
+                midtransOrderId: params.orderId,
+                paymentType,
+                pesananKode: order.kode,
+              } as Prisma.InputJsonValue,
+            },
+          });
+        } catch (txErr: any) {
+          if (txErr?.code === 'P2002') {
+            txKode = `${baseTxKode}-${order.id}`.slice(0, 30);
+            createdTx = await tx.transaksi.create({
+              data: {
+                kode: txKode,
+                tanggal: now,
+                unitBisnis: jenisPemasukan.unitBisnis || 'Storefront',
+                jenisTransaksiId: jenisPemasukan.id,
+                namaTransaksi: jenisPemasukan.namaTransaksi,
+                detail: `Pembayaran Midtrans (${paymentType}) Pesanan #${order.kode} - ${order.namaPenerima}`,
+                jenisKas: `Midtrans (${paymentType})`,
+                nominal: order.total,
+                sumberInput: SumberInput.MANUAL,
+                dibuatOleh: systemActor.id,
+                customData: {
+                  midtransOrderId: params.orderId,
+                  paymentType,
+                  pesananKode: order.kode,
+                } as Prisma.InputJsonValue,
+              },
+            });
+          } else {
+            throw txErr;
+          }
+        }
 
         await tx.logAudit.create({
           data: {
@@ -516,6 +601,18 @@ export const applyMidtransPaymentUpdate = async (params: {
 
     return updated;
   });
+
+  if (alreadyProcessedInTx) {
+    return {
+      orderId: updatedOrder.kode,
+      paymentStatus: updatedOrder.paymentStatus,
+      status: updatedOrder.status,
+      paymentMethod: updatedOrder.paymentMethod,
+      paidAt: updatedOrder.paidAt,
+      alreadyProcessed: true,
+      ignored: false,
+    };
+  }
 
   if (mappedPaymentStatus === StatusPembayaran.PAID) {
     const formattedTotal = `Rp ${Number(order.total).toLocaleString('id-ID')}`;
@@ -546,4 +643,24 @@ export const applyMidtransPaymentUpdate = async (params: {
     alreadyProcessed: false,
     ignored: false,
   };
+};
+
+export const applyMidtransPaymentUpdate = async (params: {
+  orderId: string;
+  transactionStatus: string;
+  fraudStatus?: string;
+  paymentType?: string;
+  sourceLabel?: string;
+}): Promise<ApplyMidtransPaymentResult> => {
+  const lockKey = params.orderId.trim().toLowerCase();
+  const existingFlight = inFlightOrderUpdates.get(lockKey);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const run = applyMidtransPaymentUpdateInternal(params).finally(() => {
+    inFlightOrderUpdates.delete(lockKey);
+  });
+  inFlightOrderUpdates.set(lockKey, run);
+  return run;
 };

@@ -563,6 +563,11 @@ router.post('/pesanan/:id/sync-payment', async (req: CustomerRequest, res: Respo
       return;
     }
 
+    const silent =
+      String(req.query.silent || '').trim().toLowerCase() === 'true' ||
+      String(req.query.silent || '').trim() === '1' ||
+      req.body?.silent === true;
+
     const orderKey = existing.midtransOrderId || existing.kode;
     let remoteStatus;
     try {
@@ -577,16 +582,78 @@ router.post('/pesanan/:id/sync-payment', async (req: CustomerRequest, res: Respo
         );
         return;
       }
+      if (err instanceof MidtransServiceError) {
+        const isConfigOrAuthError =
+          err.status === 401 ||
+          err.status === 403 ||
+          /server_key|unauthorized|kunci midtrans|access denied/i.test(err.message);
+        const friendlyMsg = isConfigOrAuthError
+          ? 'Konfigurasi Midtrans server belum sesuai atau kedaluwarsa. Silakan hubungi admin SOJU.'
+          : 'Koneksi verifikasi ke Midtrans sedang sibuk. Silakan selesaikan pembayaran lalu coba cek beberapa saat lagi.';
+        if (silent) {
+          res.json(successResponse(existing, friendlyMsg));
+          return;
+        }
+        res.status(err.status >= 400 && err.status < 600 ? err.status : 502).json({
+          success: false,
+          message: friendlyMsg,
+          data: existing,
+        });
+        return;
+      }
+      if (silent) {
+        res.json(
+          successResponse(
+            existing,
+            'Menunggu konfirmasi status dari Midtrans. Coba periksa lagi sebentar lagi.'
+          )
+        );
+        return;
+      }
       throw err;
     }
 
-    await applyMidtransPaymentUpdate({
-      orderId: orderKey,
-      transactionStatus: remoteStatus.transactionStatus,
-      fraudStatus: remoteStatus.fraudStatus,
-      paymentType: remoteStatus.paymentType,
-      sourceLabel: 'Sinkronisasi Status Midtrans',
-    });
+    try {
+      await applyMidtransPaymentUpdate({
+        orderId: orderKey,
+        transactionStatus: remoteStatus.transactionStatus,
+        fraudStatus: remoteStatus.fraudStatus,
+        paymentType: remoteStatus.paymentType,
+        sourceLabel: 'Sinkronisasi Status Midtrans',
+      });
+    } catch (applyErr) {
+      const latestAfterRace = await prisma.pesananPelanggan.findFirst({
+        where: { id: existing.id, pelangganId: req.customer!.id },
+        include: { item: true },
+      });
+      if (latestAfterRace?.paymentStatus === 'PAID') {
+        res.json(
+          successResponse(
+            latestAfterRace,
+            'Pembayaran berhasil terverifikasi Lunas via Midtrans!'
+          )
+        );
+        return;
+      }
+      if (process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true') {
+        console.error('[sync-payment] Gagal menyimpan update Midtrans:', applyErr);
+      }
+      if (silent) {
+        res.json(
+          successResponse(
+            latestAfterRace ?? existing,
+            'Status pembayaran sedang disinkronkan. Coba lagi sebentar lagi.'
+          )
+        );
+        return;
+      }
+      res.status(503).json({
+        success: false,
+        message: 'Sinkronisasi status pembayaran sedang padat. Silakan coba tekan tombol cek lagi.',
+        data: latestAfterRace ?? existing,
+      });
+      return;
+    }
 
     const refreshed = await prisma.pesananPelanggan.findFirst({
       where: { id: existing.id, pelangganId: req.customer!.id },
