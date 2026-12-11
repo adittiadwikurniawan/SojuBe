@@ -237,6 +237,7 @@ function createNotificationRouter(targetType: TokenTargetType): Router {
         body,
         url: actionUrl,
         tipe: 'TES_NOTIFIKASI',
+        tag: `soju-notif-${created.id}`,
       });
 
       res.status(201).json(

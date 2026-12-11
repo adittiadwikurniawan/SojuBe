@@ -153,6 +153,7 @@ export const dispatchWebPush = async (
     body: string;
     url?: string | null;
     tipe?: string;
+    tag?: string;
     meta?: Record<string, unknown> | null;
   }
 ): Promise<WebPushDispatchResult> => {
@@ -184,6 +185,7 @@ export const dispatchWebPush = async (
       body: payload.body,
       url: payload.url || '/',
       tipe: payload.tipe || 'INFO',
+      tag: payload.tag || undefined,
       meta: payload.meta ?? null,
     });
 
@@ -206,7 +208,12 @@ export const dispatchWebPush = async (
           const statusCode = Number(err?.statusCode || err?.status || 0);
           const msg = String(err?.body || err?.message || `HTTP ${statusCode || 'error'}`).slice(0, 140);
           errors.push(msg);
-          if (statusCode === 404 || statusCode === 410) {
+          const isStaleSub =
+            statusCode === 404 ||
+            statusCode === 410 ||
+            ((statusCode === 401 || statusCode === 403) &&
+              /vapid|mismatch|unsubscribed/i.test(msg));
+          if (isStaleSub) {
             await prisma.pushSubscription.delete({ where: { id: sub.id } }).catch(() => undefined);
           }
         }
@@ -249,6 +256,7 @@ export const notifyStaffUser = async (
       body: created.pesan,
       url: created.actionUrl,
       tipe: created.tipe,
+      tag: `soju-notif-${created.id}`,
       meta: input.meta ?? null,
     });
 
@@ -274,10 +282,14 @@ export const notifyAllStaff = async (
       select: { id: true },
     });
 
+    const settled = await Promise.allSettled(
+      activeStaff.map((staff) => notifyStaffUser(staff.id, input))
+    );
     const createdList: NotificationRecord[] = [];
-    for (const staff of activeStaff) {
-      const record = await notifyStaffUser(staff.id, input);
-      if (record) createdList.push(record);
+    for (const item of settled) {
+      if (item.status === 'fulfilled' && item.value) {
+        createdList.push(item.value);
+      }
     }
     return createdList;
   } catch (err) {
@@ -314,6 +326,7 @@ export const notifyCustomer = async (
       body: created.pesan,
       url: created.actionUrl,
       tipe: created.tipe,
+      tag: `soju-notif-${created.id}`,
       meta: input.meta ?? null,
     });
 
