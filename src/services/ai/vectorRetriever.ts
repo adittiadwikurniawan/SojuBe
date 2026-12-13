@@ -4,8 +4,8 @@ import defaultGeminiClient, { type GeminiClient } from './geminiClient';
 
 export const DEFAULT_TOP_K = 3;
 export const MAX_TOP_K = 3;
-export const DEFAULT_SIMILARITY_THRESHOLD = 0.68;
-export const LEXICAL_GUARD_UPPER_BOUND = 0.76;
+export const DEFAULT_SIMILARITY_THRESHOLD = 0.30;
+export const LEXICAL_GUARD_UPPER_BOUND = 0.40;
 export const DEFAULT_SNIPPET_MAX_LENGTH = 240;
 
 const LEXICAL_STOPWORDS = new Set<string>([

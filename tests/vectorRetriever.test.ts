@@ -165,14 +165,14 @@ describe('vectorRetriever service', () => {
       'SOP operasional dapur SOJU mengatur standar kebersihan, penyimpanan bahan baku dingin, pencatatan transaksi harian sebelum tutup kasir pukul 21.00 WIB, serta verifikasi pesanan storefront pelanggan secara berkala oleh admin operasional di setiap shift kerja.';
 
     const allChunks: AiChunkWithDocumentRecord[] = [
-      // score = 0.60
+      // score = 0.20 (< 0.30 threshold)
       makeChunk({
         id: 11,
         documentId: 1,
         title: 'FAQ Operasional',
         sourceType: 'FAQ',
         content: 'FAQ mengenai jadwal pengiriman harian.',
-        embedding: [0.6, 0.8, 0],
+        embedding: [0.2, Math.sqrt(1 - 0.2 * 0.2), 0],
       }),
       // score = 0.96 -> #2
       makeChunk({
@@ -268,11 +268,11 @@ describe('vectorRetriever service', () => {
     };
 
     const belowThresholdChunks: AiChunkWithDocumentRecord[] = [
-      // score = 0.54 (< 0.55)
+      // score = 0.25 (< 0.30)
       makeChunk({
         id: 21,
         documentId: 1,
-        embedding: [0.54, Math.sqrt(1 - 0.54 * 0.54), 0],
+        embedding: [0.25, Math.sqrt(1 - 0.25 * 0.25), 0],
       }),
       // score = 0.0 (orthogonal)
       makeChunk({
@@ -317,7 +317,7 @@ describe('vectorRetriever service', () => {
     expect(emptyResult.totalQualified).toBe(0);
     expect(emptyResult.totalCandidates).toBe(5);
 
-    // Exact boundary (0.68 >= 0.68 with lexical overlap in gray zone) must qualify
+    // Exact boundary (0.30 >= 0.30 with lexical overlap in gray zone 0.30..0.40) must qualify
     const boundaryPrisma: VectorRetrieverPrismaClient = {
       aiChunk: {
         findMany: vi.fn().mockResolvedValue([
@@ -326,7 +326,7 @@ describe('vectorRetriever service', () => {
             documentId: 6,
             title: 'Kebijakan Batas Threshold SOJU',
             content: 'Dokumen kebijakan batas threshold operasional SOJU.',
-            embedding: [0.68, Math.sqrt(1 - 0.68 * 0.68), 0],
+            embedding: [0.30, Math.sqrt(1 - 0.30 * 0.30), 0],
           }),
         ]),
       },
@@ -341,7 +341,7 @@ describe('vectorRetriever service', () => {
     expect(boundaryResult.chunks).toHaveLength(1);
     expect(boundaryResult.chunks[0].citationId).toBe('[D1]');
 
-    // Gray-zone (0.72) WITHOUT lexical overlap must be rejected as out-of-scope
+    // Gray-zone (0.30..0.40) WITHOUT lexical overlap must be rejected as out-of-scope
     const grayZoneNoOverlap = await boundaryRetriever.retrieve({
       query: 'Bagaimana cara kerja mesin mobil listrik?',
       callerRole: 'ADMIN',
