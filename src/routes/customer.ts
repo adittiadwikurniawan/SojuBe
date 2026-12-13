@@ -39,7 +39,11 @@ import {
   setCustomerAuthCookies,
 } from '../utils/authCookies';
 import { notifyAllStaff, notifyCustomer } from '../services/notificationService';
-import { evaluateCustomerCartPricing } from '../services/customerPricingService';
+import {
+  computePublicProductPromo,
+  evaluateCustomerCartPricing,
+  toPricingRuleInput,
+} from '../services/customerPricingService';
 import { syncSinglePendingOrderIfNeeded } from '../services/midtransPollerService';
 
 const router = Router();
@@ -157,7 +161,7 @@ router.post('/auth/daftar', async (req, res, next) => {
       noTelepon: typeof req.body?.noTelepon === 'string' ? req.body.noTelepon : '',
       alamat: typeof req.body?.alamat === 'string' ? req.body.alamat : '',
       password: typeof req.body?.password === 'string' ? req.body.password : '',
-      promosiDiizinkan: req.body?.promosiDiizinkan === true,
+      promosiDiizinkan: req.body?.promosiDiizinkan !== false,
       clientSource,
       userAgent: req.get('user-agent') || null,
       ipAddress: req.ip || null,
@@ -408,6 +412,21 @@ router.get('/keranjang', async (req: CustomerRequest, res: Response, next) => {
     const customer = await prisma.pelanggan.findUnique({ where: { id: req.customer!.id }, select: { keranjang: true } });
     const cart = cartFromJson(customer?.keranjang ?? null);
     const items = await validCartItems(cart);
+    const now = new Date();
+    const rawRules =
+      prisma.aturanHarga && typeof prisma.aturanHarga.findMany === 'function'
+        ? await prisma.aturanHarga.findMany({
+            where: {
+              aktif: true,
+              tipe: { in: ['FLASH_SALE', 'PROMO_PUBLIK', 'GROSIR'] },
+              berlakuMulai: { lte: now },
+              berlakuSampai: { gte: now },
+            },
+            orderBy: [{ prioritas: 'asc' }, { dibuatPada: 'desc' }],
+          })
+        : [];
+    const ruleInputs = Array.isArray(rawRules) ? rawRules.map(toPricingRuleInput) : [];
+
     res.json(
       successResponse(
         items.map(({ product, productId, varian, jumlah, catatan }) => {
@@ -417,13 +436,29 @@ router.get('/keranjang', async (req: CustomerRequest, res: Response, next) => {
             : product.varianList.length === 1
               ? product.varianList[0]
               : undefined;
+          const basePrice = Number(matchedVariant ? matchedVariant.harga : product.hargaDefault);
+          const promo = computePublicProductPromo(
+            {
+              ...product,
+              hargaDefault: basePrice,
+              varianList: matchedVariant ? [matchedVariant] : product.varianList,
+            },
+            ruleInputs,
+            now
+          );
+          const effectivePrice =
+            promo && promo.hargaPromo > 0 && promo.hargaPromo < basePrice
+              ? promo.hargaPromo
+              : basePrice;
           return {
             productId,
             nama: product.namaBarang,
             varian,
             jumlah,
             catatan,
-            harga: matchedVariant ? matchedVariant.harga : product.hargaDefault,
+            harga: effectivePrice,
+            hargaNormal: basePrice,
+            promo,
             satuan: product.satuan,
             gambar: product.gambar,
           };

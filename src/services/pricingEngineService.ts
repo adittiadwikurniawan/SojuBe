@@ -320,7 +320,93 @@ export function evaluateMarketplacePricing(input: PricingSimulationInput): Prici
     }
   }
 
-  // Candidate B: Setiap aturan non-stackable (berdiri sendiri tanpa digabung voucher/promo lain)
+  // Candidate B1: Evaluasi promo terbaik per-item (agar diskon menu spesifik untuk
+  // produk berbeda di keranjang yang sama tetap bekerja bersamaan tanpa saling menggugurkan)
+  if (eligibleRules.length > 0) {
+    let perItemPromoDiscount = 0;
+    const perItemAppliedMap = new Map<number, AppliedRuleSummary>();
+
+    for (const item of normalizedItems) {
+      const lineTotal = item.hargaNormal * item.qty;
+      let bestRuleForItem: PricingRuleInput | null = null;
+      let bestDiscountForItem = 0;
+
+      for (const rule of eligibleRules) {
+        if (!ruleMatchesItem(rule, item)) continue;
+        const d = computeRuleDiscountForLine(rule, lineTotal, item.qty);
+        if (d <= 0) continue;
+        const isCurrentSpecific = rule.produkId != null || rule.produkVarianId != null;
+        const isBestSpecific =
+          bestRuleForItem != null &&
+          (bestRuleForItem.produkId != null || bestRuleForItem.produkVarianId != null);
+        if (
+          d > bestDiscountForItem ||
+          (d === bestDiscountForItem && isCurrentSpecific && !isBestSpecific)
+        ) {
+          bestDiscountForItem = d;
+          bestRuleForItem = rule;
+        }
+      }
+
+      if (bestRuleForItem && bestDiscountForItem > 0) {
+        perItemPromoDiscount += bestDiscountForItem;
+        const prev = perItemAppliedMap.get(bestRuleForItem.id);
+        perItemAppliedMap.set(bestRuleForItem.id, {
+          id: bestRuleForItem.id,
+          nama: bestRuleForItem.nama,
+          tipe: bestRuleForItem.tipe,
+          potongan: (prev?.potongan ?? 0) + bestDiscountForItem,
+        });
+      }
+    }
+
+    if (perItemPromoDiscount > 0) {
+      const appliedList = [...perItemAppliedMap.values()];
+      candidates.push(
+        clampOutcome(
+          subtotalNormal,
+          totalHargaMinimum,
+          perItemPromoDiscount,
+          0,
+          appliedList,
+          null,
+          2
+        )
+      );
+
+      // Jika voucher secara eksplisit diizinkan digabung (`bolehDigabung === true`),
+      // gabungkan voucher dengan promo per-item sambil tetap mematuhi guardrail hargaMinimum.
+      if (input.voucher && input.voucher.bolehDigabung && voucherCheckBase?.valid) {
+        const afterPromoSubtotal = Math.max(0, subtotalNormal - perItemPromoDiscount);
+        const vCheck = computeVoucherDiscount(
+          input.voucher,
+          afterPromoSubtotal,
+          subtotalNormal,
+          now
+        );
+        if (vCheck.valid && vCheck.discount > 0) {
+          candidates.push(
+            clampOutcome(
+              subtotalNormal,
+              totalHargaMinimum,
+              perItemPromoDiscount,
+              vCheck.discount,
+              appliedList,
+              {
+                id: input.voucher.id,
+                kode: input.voucher.kode,
+                nama: input.voucher.nama,
+                potongan: vCheck.discount,
+              },
+              3
+            )
+          );
+        }
+      }
+    }
+  }
+
+  // Candidate B2: Setiap aturan non-stackable berdiri sendiri
   for (const rule of nonStackableRules) {
     let totalPromoDiscount = 0;
     for (const item of normalizedItems) {

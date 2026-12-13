@@ -102,6 +102,16 @@ describe('Tahap 4 — CRM 360° & Broadcast Kampanye (v3.1 Simplified)', () => {
     expect(dormant.segmen).toBe('PERLU_FOLLOW_UP');
     expect(dormant.segmenLabel).toBe('Perlu Follow-Up');
 
+    // Pelanggan baru / baru login aktif <= 30 hari harus terdeteksi AKTIF (tidak 0 pelanggan aktif)
+    const activeByLogin = computeCustomerProfile360({
+      dibuatPada: new Date('2026-10-01T00:00:00Z'),
+      terakhirMasukPada: new Date('2026-12-05T10:00:00Z'),
+      now,
+      pesanan: [],
+    });
+    expect(activeByLogin.segmen).toBe('AKTIF');
+    expect(activeByLogin.segmenLabel).toBe('Pelanggan Aktif');
+
     // Template rendering
     expect(
       renderCampaignTemplate('Halo {{nama}}, kangen {{menu_favorit}}?', {

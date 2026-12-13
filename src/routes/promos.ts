@@ -14,6 +14,42 @@ import {
 const VALID_RULE_TYPES = new Set<string>(['PROMO_PUBLIK', 'FLASH_SALE', 'GROSIR']);
 const VALID_DISCOUNT_KINDS = new Set<string>(['NOMINAL', 'PERSEN']);
 const MAX_NOMINAL_IDR = 999_999_999;
+const MAX_CLOCK_SKEW_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * Menormalkan jendela waktu promo/voucher terhadap clock-skew perangkat dan string ISO
+ * tanpa offset timezone (mis. waktu lokal WIB yang diparse server sebagai UTC +7 jam).
+ */
+function normalizeEffectivePromoWindow(
+  rawMulai: unknown,
+  rawSampai: unknown,
+  defaultDurationDays: number
+): { berlakuMulai: Date; berlakuSampai: Date } {
+  const serverNow = new Date();
+  const parsedMulai = rawMulai ? new Date(String(rawMulai)) : serverNow;
+  const parsedSampai = rawSampai
+    ? new Date(String(rawSampai))
+    : new Date(serverNow.getTime() + defaultDurationDays * 24 * 60 * 60 * 1000);
+
+  if (Number.isNaN(parsedMulai.getTime()) || Number.isNaN(parsedSampai.getTime())) {
+    throw errorResponse('Format tanggal berlaku tidak valid', 400);
+  }
+  if (parsedSampai <= parsedMulai) {
+    throw errorResponse('Tanggal berakhir harus setelah tanggal mulai', 400);
+  }
+
+  const aheadMs = parsedMulai.getTime() - serverNow.getTime();
+  if (aheadMs > 0 && aheadMs <= MAX_CLOCK_SKEW_MS) {
+    const durationMs = parsedSampai.getTime() - parsedMulai.getTime();
+    const effectiveStart = new Date(serverNow.getTime() - 60_000);
+    return {
+      berlakuMulai: effectiveStart,
+      berlakuSampai: new Date(effectiveStart.getTime() + durationMs),
+    };
+  }
+
+  return { berlakuMulai: parsedMulai, berlakuSampai: parsedSampai };
+}
 
 const serializeRule = (r: any) => ({
   id: r.id,
@@ -323,16 +359,25 @@ router.post('/rules', authorizeRoles('SUPER_ADMIN'), async (req: AuthRequest, re
       throw errorResponse('Potongan nominal maksimal Rp 999.999.999.', 400);
     }
 
-    const berlakuMulai = req.body?.berlakuMulai ? new Date(req.body.berlakuMulai) : new Date();
-    const berlakuSampai = req.body?.berlakuSampai
-      ? new Date(req.body.berlakuSampai)
-      : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    const { berlakuMulai, berlakuSampai } = normalizeEffectivePromoWindow(
+      req.body?.berlakuMulai,
+      req.body?.berlakuSampai,
+      30
+    );
 
-    if (Number.isNaN(berlakuMulai.getTime()) || Number.isNaN(berlakuSampai.getTime())) {
-      throw errorResponse('Format tanggal berlaku promo tidak valid', 400);
-    }
-    if (berlakuSampai <= berlakuMulai) {
-      throw errorResponse('Tanggal berakhir promo harus setelah tanggal mulai', 400);
+    const targetProdukId = req.body?.produkId ? Number(req.body.produkId) : null;
+    if (
+      targetProdukId &&
+      prisma.produk &&
+      typeof prisma.produk.findUnique === 'function'
+    ) {
+      const targetProd = await prisma.produk.findUnique({
+        where: { id: targetProdukId },
+        select: { id: true, aktif: true },
+      });
+      if (!targetProd || !targetProd.aktif) {
+        throw errorResponse('Menu yang dipilih sudah dihapus atau tidak aktif.', 400);
+      }
     }
 
     const created = await prisma.aturanHarga.create({
@@ -342,7 +387,7 @@ router.post('/rules', authorizeRoles('SUPER_ADMIN'), async (req: AuthRequest, re
         tipePotongan: tipePotongan as TipePotongan,
         nilai,
         minQty: Math.max(1, Math.floor(Number(req.body?.minQty) || 1)),
-        produkId: req.body?.produkId ? Number(req.body.produkId) : null,
+        produkId: targetProdukId,
         produkVarianId: req.body?.produkVarianId ? Number(req.body.produkVarianId) : null,
         berlakuMulai,
         berlakuSampai,
@@ -407,12 +452,35 @@ router.put('/rules/:id', authorizeRoles('SUPER_ADMIN'), async (req: AuthRequest,
       data.nilai = nilai;
     }
     if (req.body?.minQty !== undefined) data.minQty = Math.max(1, Math.floor(Number(req.body.minQty) || 1));
-    if (req.body?.produkId !== undefined) data.produkId = req.body.produkId ? Number(req.body.produkId) : null;
+    if (req.body?.produkId !== undefined) {
+      const nextProdukId = req.body.produkId ? Number(req.body.produkId) : null;
+      if (
+        nextProdukId &&
+        prisma.produk &&
+        typeof prisma.produk.findUnique === 'function'
+      ) {
+        const targetProd = await prisma.produk.findUnique({
+          where: { id: nextProdukId },
+          select: { id: true, aktif: true },
+        });
+        if (!targetProd || !targetProd.aktif) {
+          throw errorResponse('Menu yang dipilih sudah dihapus atau tidak aktif.', 400);
+        }
+      }
+      data.produkId = nextProdukId;
+    }
     if (req.body?.produkVarianId !== undefined) {
       data.produkVarianId = req.body.produkVarianId ? Number(req.body.produkVarianId) : null;
     }
-    if (req.body?.berlakuMulai) data.berlakuMulai = new Date(req.body.berlakuMulai);
-    if (req.body?.berlakuSampai) data.berlakuSampai = new Date(req.body.berlakuSampai);
+    if (req.body?.berlakuMulai || req.body?.berlakuSampai) {
+      const normalizedWindow = normalizeEffectivePromoWindow(
+        req.body?.berlakuMulai ?? existing.berlakuMulai,
+        req.body?.berlakuSampai ?? existing.berlakuSampai,
+        30
+      );
+      if (req.body?.berlakuMulai) data.berlakuMulai = normalizedWindow.berlakuMulai;
+      if (req.body?.berlakuSampai) data.berlakuSampai = normalizedWindow.berlakuSampai;
+    }
     if (req.body?.kuotaTotal !== undefined) {
       data.kuotaTotal = req.body.kuotaTotal ? Math.max(1, Math.floor(Number(req.body.kuotaTotal))) : null;
     }
@@ -487,14 +555,11 @@ router.post('/vouchers', authorizeRoles('SUPER_ADMIN'), async (req: AuthRequest,
       throw errorResponse('Minimal belanja maksimal Rp 999.999.999.', 400);
     }
 
-    const berlakuMulai = req.body?.berlakuMulai ? new Date(req.body.berlakuMulai) : new Date();
-    const berlakuSampai = req.body?.berlakuSampai
-      ? new Date(req.body.berlakuSampai)
-      : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-
-    if (berlakuSampai <= berlakuMulai) {
-      throw errorResponse('Tanggal berakhir voucher harus setelah tanggal mulai', 400);
-    }
+    const { berlakuMulai, berlakuSampai } = normalizeEffectivePromoWindow(
+      req.body?.berlakuMulai,
+      req.body?.berlakuSampai,
+      30
+    );
 
     const created = await prisma.voucher.create({
       data: {
@@ -567,8 +632,15 @@ router.put('/vouchers/:id', authorizeRoles('SUPER_ADMIN'), async (req: AuthReque
     if (req.body?.maksPotongan !== undefined) {
       data.maksPotongan = req.body.maksPotongan ? Math.max(0, Number(req.body.maksPotongan)) : null;
     }
-    if (req.body?.berlakuMulai) data.berlakuMulai = new Date(req.body.berlakuMulai);
-    if (req.body?.berlakuSampai) data.berlakuSampai = new Date(req.body.berlakuSampai);
+    if (req.body?.berlakuMulai || req.body?.berlakuSampai) {
+      const normalizedWindow = normalizeEffectivePromoWindow(
+        req.body?.berlakuMulai ?? existing.berlakuMulai,
+        req.body?.berlakuSampai ?? existing.berlakuSampai,
+        30
+      );
+      if (req.body?.berlakuMulai) data.berlakuMulai = normalizedWindow.berlakuMulai;
+      if (req.body?.berlakuSampai) data.berlakuSampai = normalizedWindow.berlakuSampai;
+    }
     if (req.body?.kuotaTotal !== undefined) {
       data.kuotaTotal = req.body.kuotaTotal ? Math.max(1, Math.floor(Number(req.body.kuotaTotal))) : null;
     }

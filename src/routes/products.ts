@@ -100,10 +100,16 @@ router.get('/', async (req: AuthRequest, res: Response, next) => {
         { kode: { contains: search as string } },
       ];
     }
-    if (aktif !== undefined) {
-      where.aktif = aktif === 'true';
-    } else if (is_active !== undefined) {
-      where.aktif = is_active === 'true';
+    const aktifFilter = aktif !== undefined ? String(aktif).toLowerCase() : undefined;
+    const isActiveFilter = is_active !== undefined ? String(is_active).toLowerCase() : undefined;
+    const rawActiveParam = aktifFilter ?? isActiveFilter;
+
+    if (rawActiveParam === undefined) {
+      // Default hanya tampilkan produk aktif agar menu yang sudah dihapus (soft-delete)
+      // tidak bocor ke dropdown Promo, POS, maupun katalog CMS.
+      where.aktif = true;
+    } else if (rawActiveParam !== 'all' && rawActiveParam !== 'semua') {
+      where.aktif = rawActiveParam === 'true';
     }
 
     const products = await prisma.produk.findMany({

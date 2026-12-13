@@ -204,4 +204,73 @@ describe('Pricing Engine v3.0 — 4 Mandatory Minimum-Price & Marketplace Scenar
     expect(res.totalAkhir).toBe(140_000);
     expect(res.alasanVoucherDitolak).toContain('Minimal belanja');
   });
+
+  it('applies distinct specific-menu discounts to multiple items in one cart and combines with stackable voucher', () => {
+    const itemA: PricingItemInput = {
+      produkId: 12,
+      nama: 'Sosis Bakar',
+      qty: 2,
+      hargaNormal: 10_000,
+      hargaMinimum: 0,
+    };
+    const itemB: PricingItemInput = {
+      produkId: 11,
+      nama: 'Dimsum Balado',
+      qty: 2,
+      hargaNormal: 10_000,
+      hargaMinimum: 0,
+    };
+    const ruleA: PricingRuleInput = {
+      id: 21,
+      nama: 'Diskon Sosis Bakar 20%',
+      tipe: 'PROMO_PUBLIK',
+      tipePotongan: 'PERSEN',
+      nilai: 20,
+      produkId: 12,
+      berlakuMulai: start,
+      berlakuSampai: end,
+      bolehDigabung: false,
+      aktif: true,
+    };
+    const ruleB: PricingRuleInput = {
+      id: 22,
+      nama: 'Diskon Dimsum Balado 10%',
+      tipe: 'PROMO_PUBLIK',
+      tipePotongan: 'PERSEN',
+      nilai: 10,
+      produkId: 11,
+      berlakuMulai: start,
+      berlakuSampai: end,
+      bolehDigabung: false,
+      aktif: true,
+    };
+    const voucherStackable: VoucherInput = {
+      id: 109,
+      kode: 'GABUNG5K',
+      nama: 'Voucher Gabung 5Rb',
+      tipePotongan: 'NOMINAL',
+      nilai: 5_000,
+      minBelanja: 20_000,
+      berlakuMulai: start,
+      berlakuSampai: end,
+      bolehDigabung: true,
+      aktif: true,
+    };
+
+    const res = evaluateMarketplacePricing({
+      items: [itemA, itemB],
+      rules: [ruleA, ruleB],
+      voucher: voucherStackable,
+      now,
+    });
+
+    // ItemA: 20.000 * 20% = 4.000; ItemB: 20.000 * 10% = 2.000 => promo 6.000
+    // + voucher stackable 5.000 => total diskon 11.000 => totalAkhir 29.000
+    expect(res.subtotalNormal).toBe(40_000);
+    expect(res.diskonPromo).toBe(6_000);
+    expect(res.diskonVoucher).toBe(5_000);
+    expect(res.totalAkhir).toBe(29_000);
+    expect(res.aturanDipakai).toHaveLength(2);
+    expect(res.voucherDipakai?.kode).toBe('GABUNG5K');
+  });
 });

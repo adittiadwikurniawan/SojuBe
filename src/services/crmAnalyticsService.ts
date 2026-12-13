@@ -31,6 +31,7 @@ export interface Customer360Metrics {
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const ACTIVE_WINDOW_DAYS = 30;
+const NEW_MEMBER_ACTIVE_DAYS = 14;
 
 export function parseCustomerTags(raw: Prisma.JsonValue | unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -63,11 +64,13 @@ export function sanitizeCustomerTags(raw: unknown): string[] {
 
 /**
  * Menghitung metrik Profil Pelanggan (v3.1 — 1 indikator simpel tanpa tier/poin fiktif):
- * - AKTIF: memiliki >= 1 pesanan lunas/selesai dalam 30 hari terakhir.
- * - PERLU_FOLLOW_UP: belum pernah pesan lunas/selesai, atau sudah > 30 hari tidak order lagi.
+ * - AKTIF: memiliki pesanan non-dibatalkan dalam 30 hari terakhir, atau aktif login dalam
+ *   30 hari terakhir, atau baru bergabung dalam 14 hari terakhir.
+ * - PERLU_FOLLOW_UP: tidak beraktivitas / tidak memesan lebih dari 30 hari.
  */
 export function computeCustomerProfile360(params: {
   dibuatPada: Date | string;
+  terakhirMasukPada?: Date | string | null;
   pesanan: CustomerOrderLike[];
   now?: Date;
 }): Customer360Metrics {
@@ -88,6 +91,7 @@ export function computeCustomerProfile360(params: {
 
   let totalBelanja = 0;
   let latestValidOrderMs: number | null = null;
+  let latestOrderActivityMs: number | null = null;
   const itemCounts = new Map<string, number>();
 
   for (const order of validOrders) {
@@ -96,6 +100,13 @@ export function computeCustomerProfile360(params: {
     totalBelanja += amount;
     if (latestValidOrderMs === null || createdMs > latestValidOrderMs) {
       latestValidOrderMs = createdMs;
+    }
+  }
+
+  for (const order of allNonCancelled) {
+    const createdMs = new Date(order.dibuatPada).getTime();
+    if (Number.isFinite(createdMs) && (latestOrderActivityMs === null || createdMs > latestOrderActivityMs)) {
+      latestOrderActivityMs = createdMs;
     }
   }
 
@@ -115,18 +126,32 @@ export function computeCustomerProfile360(params: {
   const totalPesananSelesai = validOrders.length;
   const rataRataOrder =
     totalPesananSelesai > 0 ? Math.round(totalBelanja / totalPesananSelesai) : 0;
+  const latestRefOrderMs = latestOrderActivityMs ?? latestValidOrderMs;
   const hariSejakOrderTerakhir =
-    latestValidOrderMs !== null
-      ? Math.max(0, Math.floor((nowMs - latestValidOrderMs) / MS_PER_DAY))
+    latestRefOrderMs !== null
+      ? Math.max(0, Math.floor((nowMs - latestRefOrderMs) / MS_PER_DAY))
       : null;
+
+  const lastLoginMs = params.terakhirMasukPada ? new Date(params.terakhirMasukPada).getTime() : NaN;
+  const hasRecentLogin =
+    Number.isFinite(lastLoginMs) &&
+    Math.max(0, Math.floor((nowMs - lastLoginMs) / MS_PER_DAY)) <= ACTIVE_WINDOW_DAYS;
+
+  const createdAtMs = new Date(params.dibuatPada).getTime();
+  const isNewMember =
+    Number.isFinite(createdAtMs) &&
+    Math.max(0, Math.floor((nowMs - createdAtMs) / MS_PER_DAY)) <= NEW_MEMBER_ACTIVE_DAYS;
 
   const menuFavorit = [...itemCounts.entries()]
     .sort((a, b) => b[1] - a[1])
     .slice(0, 2)
     .map(([name]) => name);
 
+  const hasRecentOrder =
+    hariSejakOrderTerakhir !== null && hariSejakOrderTerakhir <= ACTIVE_WINDOW_DAYS;
+
   const segmen: CustomerSegmentCode =
-    hariSejakOrderTerakhir !== null && hariSejakOrderTerakhir <= ACTIVE_WINDOW_DAYS
+    hasRecentOrder || hasRecentLogin || isNewMember
       ? 'AKTIF'
       : 'PERLU_FOLLOW_UP';
 
@@ -202,6 +227,7 @@ export async function resolveCampaignRecipients(params: {
     const tags = parseCustomerTags(c.tags);
     const metrics = computeCustomerProfile360({
       dibuatPada: c.dibuatPada,
+      terakhirMasukPada: c.terakhirMasukPada,
       pesanan: c.pesanan,
       now,
     });

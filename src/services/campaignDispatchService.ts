@@ -199,7 +199,12 @@ export async function dispatchCampaignBroadcast(params: {
           }
         }
 
-        const rowSuccess = deliveryOk && errors.length === 0;
+        // Untuk saluran gabungan (EMAIL_DAN_PUSH), anggap terkirim bila minimal salah satu
+        // kanal berhasil menjangkau pelanggan (catatan peringatan tetap disimpan di errorPesan).
+        const rowSuccess =
+          channel === ChannelKampanye.EMAIL_DAN_PUSH
+            ? deliveryOk
+            : deliveryOk && errors.length === 0;
         if (rowSuccess) {
           totalTerkirim += 1;
         } else {

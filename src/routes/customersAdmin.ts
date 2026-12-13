@@ -89,6 +89,7 @@ async function loadEnrichedCustomers(params: {
     const tags = parseCustomerTags(c.tags);
     const metrics = computeCustomerProfile360({
       dibuatPada: c.dibuatPada,
+      terakhirMasukPada: c.terakhirMasukPada,
       pesanan: c.pesanan,
       now,
     });
@@ -155,6 +156,7 @@ router.get('/summary', async (_req: AuthRequest, res: Response, next) => {
       prisma.pelanggan.findMany({
         select: {
           dibuatPada: true,
+          terakhirMasukPada: true,
           pesanan: {
             select: {
               total: true,
@@ -177,6 +179,7 @@ router.get('/summary', async (_req: AuthRequest, res: Response, next) => {
     for (const c of allCustomers) {
       const m = computeCustomerProfile360({
         dibuatPada: c.dibuatPada,
+        terakhirMasukPada: c.terakhirMasukPada,
         pesanan: c.pesanan,
         now,
       });
@@ -348,6 +351,7 @@ router.get('/:id', async (req: AuthRequest, res: Response, next) => {
 
     const metrics = computeCustomerProfile360({
       dibuatPada: customer.dibuatPada,
+      terakhirMasukPada: customer.terakhirMasukPada,
       pesanan: customer.pesanan,
     });
 
@@ -372,7 +376,7 @@ router.patch('/:id/crm', async (req: AuthRequest, res: Response, next) => {
 
     const existing = await prisma.pelanggan.findUnique({
       where: { id },
-      select: { id: true, nama: true, catatanCrm: true, tags: true },
+      select: { id: true, nama: true, catatanCrm: true, tags: true, promosiDiizinkan: true },
     });
     if (!existing) throw errorResponse('Customer tidak ditemukan', 404);
 
@@ -389,6 +393,19 @@ router.patch('/:id/crm', async (req: AuthRequest, res: Response, next) => {
       updateData.tags = cleanTags;
     }
 
+    if (req.body?.promosiDiizinkan !== undefined) {
+      if (typeof req.body.promosiDiizinkan !== 'boolean') {
+        throw errorResponse('Pilihan izin promo harus berupa boolean', 400);
+      }
+      updateData.promosiDiizinkan = req.body.promosiDiizinkan;
+      if (req.body.promosiDiizinkan) {
+        updateData.promosiDisetujuiPada = new Date();
+        updateData.promosiBerhentiPada = null;
+      } else {
+        updateData.promosiBerhentiPada = new Date();
+      }
+    }
+
     const updated = await prisma.pelanggan.update({
       where: { id },
       data: updateData,
@@ -398,6 +415,7 @@ router.patch('/:id/crm', async (req: AuthRequest, res: Response, next) => {
         email: true,
         catatanCrm: true,
         tags: true,
+        promosiDiizinkan: true,
       },
     });
 
