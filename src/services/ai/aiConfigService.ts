@@ -56,7 +56,7 @@ const TONE_DIRECTIVES: Record<AiTonePreset, string> = {
 export const DEFAULT_AI_PERSONA_CONFIG: AiPersonaConfig = {
   tone: 'ramah_profesional',
   customInstructions:
-    'Selalu prioritaskan akurasi angka rupiah (format Rp), arahkan pencatatan transaksi cepat menggunakan perintah /add, dan sarankan langkah operasional praktis untuk tim dapur & kasir SOJU.',
+    'Jawab langsung ke inti pertanyaan dengan bahasa percakapan yang natural dan jelas, prioritaskan akurasi angka rupiah (format Rp), dan sebutkan perintah /add atau /ask hanya jika relevan dengan pertanyaan pengguna.',
   updatedAt: null,
 };
 

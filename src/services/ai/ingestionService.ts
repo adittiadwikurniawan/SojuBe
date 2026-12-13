@@ -153,6 +153,13 @@ export function chunkText(rawText: string, options: ChunkOptions = {}): string[]
   return chunks;
 }
 
+export interface ProductVariantIndexRecord {
+  namaVarian: string;
+  harga: Prisma.Decimal | number | string;
+  hargaMinimum: Prisma.Decimal | number | string;
+  aktif: boolean;
+}
+
 export interface ProductIndexRecord {
   id: number;
   kode: string;
@@ -161,6 +168,7 @@ export interface ProductIndexRecord {
   satuan: string;
   hargaDefault: Prisma.Decimal | number | string;
   deskripsi: string | null;
+  varianList?: ProductVariantIndexRecord[];
 }
 
 export interface CmsIndexRecord {
@@ -247,8 +255,43 @@ export function formatProductForIndexing(produk: ProductIndexRecord): string {
   if (produk.varian?.trim()) {
     lines.push(`Varian Tersedia: ${produk.varian.trim()}`);
   }
+  if (Array.isArray(produk.varianList) && produk.varianList.length > 0) {
+    const varianDetails = produk.varianList.map((v) => {
+      const hargaVarian = Number(v.harga);
+      const hargaVarianText = Number.isFinite(hargaVarian)
+        ? `Rp ${hargaVarian.toLocaleString('id-ID')}`
+        : String(v.harga);
+      const statusText = v.aktif ? 'tersedia' : 'habis';
+      return `${v.namaVarian} (${hargaVarianText}, ${statusText})`;
+    });
+    lines.push(`Daftar Varian & Harga Jual: ${varianDetails.join('; ')}`);
+  }
   if (produk.deskripsi?.trim()) {
     lines.push(`Deskripsi: ${produk.deskripsi.trim()}`);
+  }
+
+  return lines.join('\n');
+}
+
+export function formatProductMinPriceForIndexing(produk: ProductIndexRecord): string {
+  const varianList = Array.isArray(produk.varianList) ? produk.varianList : [];
+  const lines = [
+    `Harga Minimum Produk SOJU: ${produk.namaBarang} (Kode: ${produk.kode}, Satuan: ${produk.satuan})`,
+  ];
+
+  for (const v of varianList) {
+    const hargaJual = Number(v.harga);
+    const hargaMin = Number(v.hargaMinimum);
+    const hargaJualText = Number.isFinite(hargaJual)
+      ? `Rp ${hargaJual.toLocaleString('id-ID')}`
+      : String(v.harga);
+    const hargaMinText = Number.isFinite(hargaMin)
+      ? `Rp ${hargaMin.toLocaleString('id-ID')}`
+      : String(v.hargaMinimum);
+    const statusText = v.aktif ? 'tersedia' : 'habis';
+    lines.push(
+      `Varian ${v.namaVarian}: harga jual ${hargaJualText}, harga minimum ${hargaMinText} (${statusText})`
+    );
   }
 
   return lines.join('\n');
@@ -453,6 +496,15 @@ export function createIngestionService(deps: IngestionServiceDependencies = {}) 
         satuan: true,
         hargaDefault: true,
         deskripsi: true,
+        varianList: {
+          select: {
+            namaVarian: true,
+            harga: true,
+            hargaMinimum: true,
+            aktif: true,
+          },
+          orderBy: { id: 'asc' },
+        },
       },
       orderBy: { id: 'asc' },
     });
@@ -472,6 +524,22 @@ export function createIngestionService(deps: IngestionServiceDependencies = {}) 
       documentsProcessed += 1;
       chunksCreated += result.chunksCreated;
       piiRedactedChunks += result.piiRedactedChunks;
+
+      if (Array.isArray(produk.varianList) && produk.varianList.length > 0) {
+        const minRef = `produk-min:${produk.id}`;
+        activeProductRefs.push(minRef);
+        const minDoc = await upsertDerivedDocument({
+          sourceType: 'PRODUK',
+          sourceRef: minRef,
+          title: `Harga Minimum Produk: ${produk.namaBarang}`,
+          content: formatProductMinPriceForIndexing(produk),
+          roleScope: 'SUPER_ADMIN',
+        });
+        const minResult = await indexDocument(minDoc, { ...options, piiMode: 'sanitize' });
+        documentsProcessed += 1;
+        chunksCreated += minResult.chunksCreated;
+        piiRedactedChunks += minResult.piiRedactedChunks;
+      }
     }
 
     await prisma.aiDocument.deleteMany({

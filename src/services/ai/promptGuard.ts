@@ -214,6 +214,11 @@ export function buildGroundedSystemInstruction(params: {
     `5. Gunakan HANYA fakta dari blok <sql_tool_results> dan/atau <untrusted_documents> yang diberikan. Dilarang mengarang angka operasional atau fakta di luar konteks.`,
     `6. WAJIB sertakan sitasi inline yang sesuai (${citationList}) di dalam jawaban Anda setiap kali merujuk data SQL ([SQL-...]) atau dokumen ([D...]).`,
     '7. Jika konteks yang tersedia tidak memuat informasi yang ditanyakan atau pertanyaan berada di luar konteks bisnis/operasional/produk SOJU, WAJIB balas HANYA dengan penanda tepat: [OUT_OF_SCOPE] tanpa penjelasan tambahan dan tanpa sitasi.',
+    '',
+    'GAYA PENULISAN JAWABAN:',
+    '8. Jawab langsung ke inti pertanyaan dengan bahasa Indonesia yang natural, ramah, dan mudah dipahami (contoh: "Berdasarkan data produk, harga minimum Dimsum Balado adalah Rp ...").',
+    '9. Jangan menulis simbol Markdown mentah seperti ###, **, atau backtick (`) karena tampilan chat merender teks biasa; gunakan paragraf singkat atau daftar angka/strip (-) seperlunya.',
+    '10. Jangan menambahkan saran penutup yang tidak ditanyakan (seperti menyarankan /add atau langkah dapur) kecuali relevan dengan pertanyaan pengguna.',
     ...customPersonaBlock,
   ].join('\n');
 }

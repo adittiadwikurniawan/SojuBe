@@ -19,7 +19,7 @@ export interface IntentClassification {
 }
 
 const KNOWLEDGE_POLICY_HINT_REGEX =
-  /\b(sop|prosedur|kebijakan|aturan|panduan|faq|manual|tata\s+cara|langkah|syarat|ketentuan|jam\s+operasional|jam\s+buka|jam\s+tutup|retur|refund|komplain|deskripsi|komposisi|bahan|resep|penyimpanan|pengiriman|konten\s+cms|cms|profil\s+toko|tentang\s+soju)\b/i;
+  /\b(sop|prosedur|kebijakan|aturan|panduan|faq|manual|tata\s+cara|langkah|syarat|ketentuan|jam\s+operasional|jam\s+buka|jam\s+tutup|retur|refund|komplain|deskripsi|komposisi|bahan|resep|penyimpanan|pengiriman|konten\s+cms|cms|profil\s+toko|tentang\s+soju|harga\s+minimum|harga\s+terendah|guardrail|promo|flash\s+sale|grosir|voucher|pos|kasir|crm|segmen|kampanye|broadcast|unsubscribe|neraca|laba\s+rugi|perubahan\s+modal|tabel\s+bebas|kolom\s+custom|reseller|cut[\s-]?off|midtrans|qris|whatsapp|varian)\b/i;
 
 const HOW_TO_KNOWLEDGE_REGEX =
   /^\s*(bagaimana\s+(?:cara|prosedur|sop|aturan)|apa\s+(?:itu|sop|aturan|kebijakan|syarat)|jelaskan\s+(?:sop|prosedur|cara|aturan|kebijakan|produk)|sebutkan\s+(?:sop|aturan|kebijakan|langkah))\b/i;
