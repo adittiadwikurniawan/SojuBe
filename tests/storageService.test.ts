@@ -11,6 +11,11 @@ const mockPrisma = vi.hoisted(() => ({
     create: vi.fn(),
     update: vi.fn(),
   },
+  pengguna: {
+    findUnique: vi.fn(),
+    findFirst: vi.fn(),
+    update: vi.fn(),
+  },
 }));
 const mockLogManualAction = vi.hoisted(() => vi.fn());
 
@@ -49,15 +54,19 @@ import {
   MAX_IMAGE_SIZE_BYTES,
   StorageValidationError,
   buildPublicObjectUrl,
+  getAvatarImageObject,
   getBannerImageObject,
   getS3Config,
   isS3Configured,
   parseImageDataUri,
   resetS3FallbackWarning,
+  uploadAvatarImage,
   uploadBannerImage,
   uploadProductImage,
   validateImageBuffer,
 } from '../src/services/storageService';
+import authRouter from '../src/routes/auth';
+import cmsPublicRouter from '../src/routes/cmsPublic';
 import productsRouter from '../src/routes/products';
 import productsPublicRouter from '../src/routes/productsPublic';
 
@@ -93,7 +102,9 @@ const setMinioEnv = () => {
 const createTestApp = () => {
   const app = express();
   app.use(express.json({ limit: '10mb' }));
+  app.use('/api/v1/auth', authRouter);
   app.use('/api/v1/products', productsRouter);
+  app.use('/api/public/cms', cmsPublicRouter);
   app.use('/api/public/products', productsPublicRouter);
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
     res.status(err.status || 500).json({
@@ -581,5 +592,54 @@ describe('product routes S3 migration & BLOB backward compatibility', () => {
     await expect(
       getBannerImageObject('products/1-hack.png', { env, client: fakeClient })
     ).rejects.toBeInstanceOf(StorageValidationError);
+  });
+
+  it('uploadAvatarImage, getAvatarImageObject, and /api/v1/auth/me (+ /avatar) persist phone & R2 avatar', async () => {
+    setMinioEnv();
+    mockS3Send.mockResolvedValue({
+      ContentType: 'image/png',
+      Body: { transformToByteArray: async () => new Uint8Array(SAMPLE_PNG_BYTES) },
+    });
+    mockPrisma.pengguna.findFirst.mockResolvedValue(null);
+    mockPrisma.pengguna.update.mockImplementation(async ({ data }: any) => ({
+      id: 1,
+      nama: data.nama ?? 'AdminSuper',
+      email: data.email ?? 'admin@sojufnb.id',
+      noTelepon: data.noTelepon !== undefined ? data.noTelepon : '081234567890',
+      fotoProfilUrl: data.fotoProfilUrl !== undefined ? data.fotoProfilUrl : null,
+      peran: 'SUPER_ADMIN',
+      aktif: true,
+      terakhirMasukPada: null,
+      dibuatPada: new Date('2026-12-01T00:00:00Z'),
+    }));
+
+    const app = createTestApp();
+    const patchRes = await request(app).patch('/api/v1/auth/me').send({
+      nama: 'AdminSuper',
+      email: 'admin@sojufnb.id',
+      noTelepon: '081234567890',
+    });
+    expect(patchRes.status).toBe(200);
+    expect(patchRes.body.data.noTelepon).toBe('081234567890');
+
+    const uploadRes = await request(app)
+      .post('/api/v1/auth/me/avatar')
+      .send({ gambar: SAMPLE_PNG_DATA_URI });
+    expect(uploadRes.status).toBe(200);
+    expect(uploadRes.body.data.fotoProfilUrl).toMatch(/^\/api\/public\/cms\/media\/avatars\/user-1-/);
+
+    const filename = uploadRes.body.data.fotoProfilUrl.split('/').pop();
+    const proxyRes = await request(app).get(`/api/public/cms/media/avatars/${filename}`);
+    expect(proxyRes.status).toBe(200);
+    expect(proxyRes.headers['content-type']).toMatch(/image\/png/);
+
+    const delRes = await request(app).delete('/api/v1/auth/me/avatar');
+    expect(delRes.status).toBe(200);
+    expect(delRes.body.data.fotoProfilUrl).toBeNull();
+
+    await expect(
+      getAvatarImageObject('banners/wrong-prefix.png')
+    ).rejects.toBeInstanceOf(StorageValidationError);
+    expect(uploadAvatarImage).toBeDefined();
   });
 });

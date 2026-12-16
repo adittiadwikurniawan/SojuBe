@@ -303,8 +303,61 @@ export const getProductImageObject = async (
 ): Promise<GetProductImageResult | null> =>
   getStorageImageByPattern(key, /^products\/[a-zA-Z0-9._-]+$/, options);
 
+export interface UploadAvatarImageInput {
+  userId: number | string;
+  data: Buffer;
+  mime?: string;
+  timestamp?: number;
+}
+
+export const uploadAvatarImage = async (
+  input: UploadAvatarImageInput,
+  options?: {
+    env?: NodeJS.ProcessEnv;
+    client?: S3ClientLike;
+  }
+): Promise<UploadBannerImageResult> => {
+  const config = getS3Config(options?.env);
+  if (!config) {
+    throw new StorageValidationError('Konfigurasi R2/S3 storage belum lengkap', 500);
+  }
+
+  const validated = validateImageBuffer(input.data, input.mime || '');
+  const ext = ALLOWED_IMAGE_MIME_TO_EXT[validated.mime];
+  const timestamp = input.timestamp ?? Date.now();
+  const suffix = Math.random().toString(36).slice(2, 8);
+  const filename = `user-${input.userId}-${timestamp}-${suffix}.${ext}`;
+  const key = `avatars/${filename}`;
+
+  const client = options?.client ?? createS3Client(config);
+  await client.send(
+    new PutObjectCommand({
+      Bucket: config.bucket,
+      Key: key,
+      Body: validated.data,
+      ContentType: validated.mime,
+    })
+  );
+
+  const url = buildPublicObjectUrl(config, key);
+  return {
+    key,
+    filename,
+    url,
+    proxyUrl: `/api/public/cms/media/avatars/${filename}`,
+    mime: validated.mime,
+    size: validated.data.length,
+  };
+};
+
 export const getBannerImageObject = async (
   key: string,
   options?: { env?: NodeJS.ProcessEnv; client?: S3ClientLike }
 ): Promise<GetProductImageResult | null> =>
   getStorageImageByPattern(key, /^banners\/[a-zA-Z0-9._-]+$/, options);
+
+export const getAvatarImageObject = async (
+  key: string,
+  options?: { env?: NodeJS.ProcessEnv; client?: S3ClientLike }
+): Promise<GetProductImageResult | null> =>
+  getStorageImageByPattern(key, /^avatars\/[a-zA-Z0-9._-]+$/, options);

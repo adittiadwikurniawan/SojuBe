@@ -94,6 +94,8 @@ export const login = async (params: LoginParams) => {
       id: user.id,
       nama: user.nama,
       email: user.email,
+      noTelepon: user.noTelepon ?? null,
+      fotoProfilUrl: user.fotoProfilUrl ?? null,
       peran: user.peran,
       aktif: user.aktif,
       terakhirMasukPada,

@@ -1,4 +1,6 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
+import multer from 'multer';
+import { AksiLog } from '@prisma/client';
 import {
   AuthServiceError,
   login,
@@ -25,12 +27,56 @@ import {
   requestCustomerPasswordReset,
 } from '../services/customerAuthService';
 import { authenticate, AuthRequest } from '../middleware/auth';
+import { logManualAction } from '../services/auditLogService';
+import {
+  MAX_IMAGE_SIZE_BYTES,
+  StorageValidationError,
+  parseImageDataUri,
+  uploadAvatarImage,
+} from '../services/storageService';
 import { successResponse, errorResponse } from '../utils/response';
 import prisma from '../utils/database';
 import bcrypt from 'bcrypt';
 
 const router = Router();
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const avatarUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_IMAGE_SIZE_BYTES },
+});
+
+const optionalAvatarUpload = (req: Request, res: Response, next: NextFunction) => {
+  if (!req.is('multipart/form-data')) {
+    return next();
+  }
+  avatarUpload.fields([
+    { name: 'gambar', maxCount: 1 },
+    { name: 'avatar', maxCount: 1 },
+    { name: 'file', maxCount: 1 },
+  ])(req, res, (err: unknown) => {
+    if (!err) return next();
+    if (err instanceof multer.MulterError) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return next(errorResponse('Ukuran foto profil maksimal 5 MB', 400));
+      }
+      return next(errorResponse(err.message || 'Upload foto profil tidak valid', 400));
+    }
+    return next(err);
+  });
+};
+
+const PROFILE_USER_SELECT = {
+  id: true,
+  nama: true,
+  email: true,
+  noTelepon: true,
+  fotoProfilUrl: true,
+  peran: true,
+  aktif: true,
+  terakhirMasukPada: true,
+  dibuatPada: true,
+} as const;
 
 const mapServiceError = (error: unknown) => {
   if (error instanceof AuthServiceError || error instanceof SessionServiceError) {
@@ -92,6 +138,8 @@ router.post('/unified-login', async (req: Request, res: Response, next) => {
               id: staff.id,
               nama: staff.nama,
               email: staff.email,
+              noTelepon: staff.noTelepon ?? null,
+              fotoProfilUrl: staff.fotoProfilUrl ?? null,
               peran: staff.peran,
               aktif: staff.aktif,
               terakhirMasukPada,
@@ -296,15 +344,7 @@ router.get('/me', authenticate, async (req: AuthRequest, res: Response, next) =>
   try {
     const user = await prisma.pengguna.findUnique({
       where: { id: req.user!.id },
-      select: {
-        id: true,
-        nama: true,
-        email: true,
-        peran: true,
-        aktif: true,
-        terakhirMasukPada: true,
-        dibuatPada: true,
-      },
+      select: PROFILE_USER_SELECT,
     });
 
     if (!user) {
@@ -324,13 +364,123 @@ router.patch('/me', authenticate, async (req: AuthRequest, res: Response, next) 
     if (!nama || !EMAIL_REGEX.test(email)) throw errorResponse('Nama dan email valid wajib diisi');
     const duplicate = await prisma.pengguna.findFirst({ where: { email, id: { not: req.user!.id } }, select: { id: true } });
     if (duplicate) throw errorResponse('Email sudah digunakan akun lain', 409);
+
+    const hasPhoneField =
+      req.body?.noTelepon !== undefined || req.body?.no_telepon !== undefined;
+    const rawPhone = req.body?.noTelepon ?? req.body?.no_telepon;
+    const normalizedPhone =
+      typeof rawPhone === 'string' && rawPhone.trim().length > 0
+        ? rawPhone.trim().slice(0, 25)
+        : null;
+
     const user = await prisma.pengguna.update({
       where: { id: req.user!.id },
-      data: { nama, email },
-      select: { id: true, nama: true, email: true, peran: true, aktif: true, terakhirMasukPada: true, dibuatPada: true },
+      data: {
+        nama,
+        email,
+        ...(hasPhoneField ? { noTelepon: normalizedPhone } : {}),
+      },
+      select: PROFILE_USER_SELECT,
     });
+    await logManualAction(
+      req.user!.id,
+      'pengguna',
+      AksiLog.UBAH,
+      user.nama,
+      'Memperbarui profil akun pengelola',
+      user.id
+    );
     res.json(successResponse(user, 'Profil akun diperbarui'));
   } catch (error) { next(error); }
+});
+
+router.post('/me/avatar', authenticate, optionalAvatarUpload, async (req: AuthRequest, res: Response, next) => {
+  try {
+    const filesMap = req.files as Record<string, Express.Multer.File[]> | undefined;
+    const uploadedFile =
+      req.file ||
+      filesMap?.gambar?.[0] ||
+      filesMap?.avatar?.[0] ||
+      filesMap?.file?.[0];
+
+    let buffer: Buffer | null = null;
+    let mime: string | undefined;
+
+    if (uploadedFile?.buffer) {
+      buffer = uploadedFile.buffer;
+      mime = uploadedFile.mimetype;
+    } else {
+      const rawDataUri =
+        typeof req.body?.gambar === 'string'
+          ? req.body.gambar
+          : typeof req.body?.avatar === 'string'
+            ? req.body.avatar
+            : '';
+      if (rawDataUri.trim().startsWith('data:')) {
+        const parsed = parseImageDataUri(rawDataUri.trim());
+        if (!parsed) {
+          throw errorResponse('Format foto profil tidak valid. Gunakan JPG, PNG, atau WebP.', 400);
+        }
+        buffer = parsed.data;
+        mime = parsed.mime;
+      }
+    }
+
+    if (!buffer) {
+      throw errorResponse('File foto profil wajib diunggah (JPG, PNG, atau WebP, maks 5 MB).', 400);
+    }
+
+    const uploaded = await uploadAvatarImage({
+      userId: req.user!.id,
+      data: buffer,
+      mime,
+    });
+
+    const user = await prisma.pengguna.update({
+      where: { id: req.user!.id },
+      data: { fotoProfilUrl: uploaded.proxyUrl },
+      select: PROFILE_USER_SELECT,
+    });
+
+    await logManualAction(
+      req.user!.id,
+      'pengguna',
+      AksiLog.UBAH,
+      user.nama,
+      `Mengunggah foto profil (${uploaded.filename})`,
+      user.id
+    );
+
+    res.json(successResponse(user, 'Foto profil diperbarui'));
+  } catch (error) {
+    if (error instanceof StorageValidationError) {
+      return next(errorResponse(error.message, error.status));
+    }
+    next(error);
+  }
+});
+
+router.delete('/me/avatar', authenticate, async (req: AuthRequest, res: Response, next) => {
+  try {
+    const user = await prisma.pengguna.update({
+      where: { id: req.user!.id },
+      data: { fotoProfilUrl: null },
+      select: PROFILE_USER_SELECT,
+    });
+
+    await logManualAction(
+      req.user!.id,
+      'pengguna',
+      AksiLog.UBAH,
+      user.nama,
+      'Menghapus foto profil',
+      user.id
+    );
+
+    res.json(successResponse(user, 'Foto profil dihapus'));
+  } catch (error) {
+    next(error);
+  }
 });
 
 router.post('/change-password', authenticate, async (req: AuthRequest, res: Response, next) => {

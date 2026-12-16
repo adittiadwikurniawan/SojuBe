@@ -1,7 +1,11 @@
 import { Router, Request, Response } from 'express';
 import { successResponse, errorResponse } from '../utils/response';
 import prisma from '../utils/database';
-import { getBannerImageObject, StorageValidationError } from '../services/storageService';
+import {
+  getAvatarImageObject,
+  getBannerImageObject,
+  StorageValidationError,
+} from '../services/storageService';
 
 const router = Router();
 
@@ -20,6 +24,29 @@ router.get('/media/banners/:filename', async (req: Request, res: Response, next)
     res
       .type(object.mime)
       .set('Cache-Control', 'public, max-age=31536000, immutable')
+      .send(object.data);
+  } catch (error) {
+    if (error instanceof StorageValidationError) {
+      return next(errorResponse(error.message, error.status));
+    }
+    next(error);
+  }
+});
+
+// GET /public/cms/media/avatars/:filename — Proxy foto profil admin/super admin dari R2
+router.get('/media/avatars/:filename', async (req: Request, res: Response, next) => {
+  try {
+    const filename = String(req.params.filename || '').trim();
+    if (!/^[a-zA-Z0-9._-]+$/.test(filename)) {
+      throw errorResponse('Nama file avatar tidak valid', 400);
+    }
+    const object = await getAvatarImageObject(`avatars/${filename}`);
+    if (!object) {
+      throw errorResponse('Foto profil tidak ditemukan', 404);
+    }
+    res
+      .type(object.mime)
+      .set('Cache-Control', 'public, max-age=86400')
       .send(object.data);
   } catch (error) {
     if (error instanceof StorageValidationError) {

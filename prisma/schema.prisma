@@ -128,6 +128,8 @@ model Pengguna {
   id                Int           @id @default(autoincrement())
   nama              String        @db.VarChar(100)
   email             String        @unique @db.VarChar(150)
+  noTelepon         String?       @map("no_telepon") @db.VarChar(25)
+  fotoProfilUrl     String?       @map("foto_profil_url") @db.VarChar(500)
   passwordHash      String        @map("password_hash") @db.VarChar(255)
   peran             PeranPengguna @default(ADMIN)
   aktif             Boolean       @default(true)
