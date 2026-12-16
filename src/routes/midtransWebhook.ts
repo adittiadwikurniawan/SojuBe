@@ -54,6 +54,7 @@ router.post('/', async (req: Request, res: Response, next) => {
       transactionStatus,
       fraudStatus,
       paymentType,
+      grossAmount,
       sourceLabel: 'Webhook Midtrans',
     });
 

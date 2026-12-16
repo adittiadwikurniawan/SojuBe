@@ -654,6 +654,7 @@ router.post('/pesanan/:id/sync-payment', async (req: CustomerRequest, res: Respo
         transactionStatus: remoteStatus.transactionStatus,
         fraudStatus: remoteStatus.fraudStatus,
         paymentType: remoteStatus.paymentType,
+        grossAmount: remoteStatus.grossAmount,
         sourceLabel: 'Sinkronisasi Status Midtrans',
       });
     } catch (applyErr) {
@@ -740,9 +741,37 @@ router.post('/checkout/preview', async (req: CustomerRequest, res: Response, nex
   }
 });
 
+const CHECKOUT_IDEMPOTENCY_TTL_MS = 15 * 60 * 1000;
+const checkoutIdempotencyStore = new Map<
+  string,
+  { expiresAt: number; promise: Promise<{ statusCode: number; body: unknown }> }
+>();
+
+const pruneCheckoutIdempotencyStore = (now: number): void => {
+  for (const [k, entry] of checkoutIdempotencyStore.entries()) {
+    if (entry.expiresAt <= now) {
+      checkoutIdempotencyStore.delete(k);
+    }
+  }
+};
+
 // POST /api/customer/checkout; price and product details are read from DB, never trusted from browser.
 router.post('/checkout', async (req: CustomerRequest, res: Response, next) => {
   try {
+    const rawIdempotencyKey = (req.header('Idempotency-Key') || '').trim().slice(0, 128);
+    const cacheKey = rawIdempotencyKey ? `${req.customer!.id}:${rawIdempotencyKey}` : '';
+    const nowMs = Date.now();
+    if (cacheKey) {
+      pruneCheckoutIdempotencyStore(nowMs);
+      const existingEntry = checkoutIdempotencyStore.get(cacheKey);
+      if (existingEntry && existingEntry.expiresAt > nowMs) {
+        const cached = await existingEntry.promise;
+        res.status(cached.statusCode).json(cached.body);
+        return;
+      }
+    }
+
+    const executeCheckout = async (): Promise<{ statusCode: number; body: unknown }> => {
     const customer = await prisma.pelanggan.findUnique({ where: { id: req.customer!.id } });
     if (!customer) throw errorResponse('Akun customer tidak ditemukan', 404);
     const items = await validCartItems(cartFromJson(customer.keranjang));
@@ -916,15 +945,34 @@ router.post('/checkout', async (req: CustomerRequest, res: Response, next) => {
       meta: { pesananId: pesanan.id, kode: pesanan.kode, total: Number(total) },
     });
 
-    res.status(201).json(
-      successResponse(
+    return {
+      statusCode: 201,
+      body: successResponse(
         {
           ...pesanan,
           pricing,
         },
         'Pesanan berhasil dibuat, silakan selesaikan pembayaran via Midtrans'
-      )
-    );
+      ),
+    };
+    };
+
+    if (cacheKey) {
+      const promise = executeCheckout().catch((err) => {
+        checkoutIdempotencyStore.delete(cacheKey);
+        throw err;
+      });
+      checkoutIdempotencyStore.set(cacheKey, {
+        expiresAt: nowMs + CHECKOUT_IDEMPOTENCY_TTL_MS,
+        promise,
+      });
+      const result = await promise;
+      res.status(result.statusCode).json(result.body);
+      return;
+    }
+
+    const result = await executeCheckout();
+    res.status(result.statusCode).json(result.body);
   } catch (error) { next(error); }
 });
 

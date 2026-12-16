@@ -421,6 +421,7 @@ const applyMidtransPaymentUpdateInternal = async (params: {
   transactionStatus: string;
   fraudStatus?: string;
   paymentType?: string;
+  grossAmount?: string | number;
   sourceLabel?: string;
 }): Promise<ApplyMidtransPaymentResult> => {
   const mappedPaymentStatus = mapMidtransStatus(params.transactionStatus, params.fraudStatus);
@@ -461,6 +462,27 @@ const applyMidtransPaymentUpdateInternal = async (params: {
       alreadyProcessed: true,
       ignored: false,
     };
+  }
+
+  if (
+    mappedPaymentStatus === StatusPembayaran.PAID &&
+    params.grossAmount !== undefined &&
+    String(params.grossAmount).trim() !== ''
+  ) {
+    const reported = Number(params.grossAmount);
+    const expected = Math.round(Number(order.total));
+    if (
+      Number.isFinite(reported) &&
+      reported > 0 &&
+      Number.isFinite(expected) &&
+      expected > 0 &&
+      Math.round(reported) !== expected
+    ) {
+      throw new MidtransServiceError(
+        `Nominal pembayaran Midtrans (${Math.round(reported)}) tidak sesuai total pesanan (${expected})`,
+        400
+      );
+    }
   }
 
   const now = new Date();
@@ -532,6 +554,72 @@ const applyMidtransPaymentUpdateInternal = async (params: {
         status: nextOrderStatus,
         paymentMethod: paymentType,
         paidAt: now,
+      };
+    } else if (
+      (mappedPaymentStatus === StatusPembayaran.EXPIRED ||
+        mappedPaymentStatus === StatusPembayaran.FAILED) &&
+      typeof tx.pesananPelanggan.updateMany === 'function'
+    ) {
+      const claimed = await tx.pesananPelanggan.updateMany({
+        where: {
+          id: order.id,
+          paymentStatus: StatusPembayaran.PENDING,
+        },
+        data: updatePayload,
+      });
+
+      if (claimed.count === 0) {
+        alreadyProcessedInTx = true;
+        const latest =
+          typeof tx.pesananPelanggan.findUnique === 'function'
+            ? await tx.pesananPelanggan.findUnique({ where: { id: order.id } })
+            : null;
+        return (
+          latest ?? {
+            id: order.id,
+            kode: order.kode,
+            paymentStatus: order.paymentStatus,
+            status: order.status,
+            paymentMethod: order.paymentMethod,
+            paidAt: order.paidAt,
+          }
+        );
+      }
+
+      if (
+        typeof (tx as any).voucherPakai?.findMany === 'function' &&
+        typeof (tx as any).voucherPakai?.deleteMany === 'function' &&
+        typeof (tx as any).voucher?.updateMany === 'function'
+      ) {
+        const usages: Array<{ id: number; voucherId: number }> =
+          await (tx as any).voucherPakai.findMany({
+            where: { pesananId: order.id },
+            select: { id: true, voucherId: true },
+          });
+        if (usages.length > 0) {
+          await (tx as any).voucherPakai.deleteMany({
+            where: { pesananId: order.id },
+          });
+          const counts = new Map<number, number>();
+          for (const u of usages) {
+            counts.set(u.voucherId, (counts.get(u.voucherId) ?? 0) + 1);
+          }
+          for (const [voucherId, count] of counts.entries()) {
+            await (tx as any).voucher.updateMany({
+              where: { id: voucherId, terpakai: { gte: count } },
+              data: { terpakai: { decrement: count } },
+            });
+          }
+        }
+      }
+
+      updated = {
+        id: order.id,
+        kode: order.kode,
+        paymentStatus: mappedPaymentStatus,
+        status: nextOrderStatus,
+        paymentMethod: paymentType,
+        paidAt: order.paidAt,
       };
     } else {
       updated = await tx.pesananPelanggan.update({
@@ -677,6 +765,7 @@ export const applyMidtransPaymentUpdate = async (params: {
   transactionStatus: string;
   fraudStatus?: string;
   paymentType?: string;
+  grossAmount?: string | number;
   sourceLabel?: string;
 }): Promise<ApplyMidtransPaymentResult> => {
   const lockKey = params.orderId.trim().toLowerCase();

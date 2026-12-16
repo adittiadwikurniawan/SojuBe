@@ -52,6 +52,7 @@ export async function syncSinglePendingOrderIfNeeded(order: {
       transactionStatus: remote.transactionStatus,
       fraudStatus: remote.fraudStatus,
       paymentType: remote.paymentType,
+      grossAmount: remote.grossAmount,
       sourceLabel: 'Midtrans Auto-Sync',
     });
     return !applied.ignored && !applied.alreadyProcessed;
