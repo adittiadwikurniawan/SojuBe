@@ -188,6 +188,25 @@ export const mapMidtransStatus = (
   return null;
 };
 
+export const getMidtransNotificationUrl = (): string => {
+  const explicit = (process.env.MIDTRANS_NOTIFICATION_URL || '').trim();
+  if (explicit && /^https:\/\//i.test(explicit)) {
+    return explicit.replace(/\/+$/, '');
+  }
+  const baseCandidate = (
+    process.env.PUBLIC_API_BASE_URL ||
+    process.env.RENDER_EXTERNAL_URL ||
+    ''
+  ).trim();
+  if (baseCandidate && /^https:\/\//i.test(baseCandidate)) {
+    const cleanOrigin = baseCandidate
+      .replace(/\/+$/, '')
+      .replace(/\/api\/v1$/i, '');
+    return `${cleanOrigin}/api/webhooks/midtrans`;
+  }
+  return '';
+};
+
 export const createSnapTransaction = async (
   params: CreateSnapTransactionParams
 ): Promise<SnapTransactionResult> => {
@@ -215,7 +234,7 @@ export const createSnapTransaction = async (
   const authHeader = `Basic ${Buffer.from(`${serverKey}:`).toString('base64')}`;
   const finishUrl = params.callbackFinishUrl?.trim() || getMidtransCallbackFinishUrl();
   const enabledPayments = params.enabledPayments ?? getMidtransEnabledPayments();
-  const notificationOverrideUrl = (process.env.MIDTRANS_NOTIFICATION_URL || '').trim();
+  const notificationOverrideUrl = getMidtransNotificationUrl();
 
   const body: Record<string, unknown> = {
     transaction_details: {
@@ -356,6 +375,14 @@ export const fetchMidtransTransactionStatus = async (
     throw new MidtransServiceError(
       'Transaksi belum dipilih metodenya di halaman Midtrans. Silakan buka link pembayaran Midtrans dan pilih QRIS/VA terlebih dahulu.',
       404
+    );
+  }
+
+  if (response.status === 401 || response.status === 403) {
+    const detail = parsed?.status_message || parsed?.error || `HTTP ${response.status}`;
+    throw new MidtransServiceError(
+      `Midtrans menolak akses cek status (${detail}). Periksa kesesuaian MIDTRANS_SERVER_KEY dengan akun Sandbox Midtrans dan pastikan Payment Notification URL mengarah ke /api/webhooks/midtrans.`,
+      response.status
     );
   }
 

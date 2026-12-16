@@ -11,6 +11,12 @@ const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const DEFAULT_POLL_MAX_AGE_HOURS = 24;
 const PARALLEL_BATCH_SIZE = 5;
 
+let hasLoggedStatusAuthWarning = false;
+
+export function resetMidtransPollerDiagnostics(): void {
+  hasLoggedStatusAuthWarning = false;
+}
+
 export interface SyncPendingMidtransResult {
   checked: number;
   updated: number;
@@ -37,6 +43,7 @@ export async function syncSinglePendingOrderIfNeeded(order: {
 
   try {
     const remote = await fetchMidtransTransactionStatus(targetOrderId);
+    hasLoggedStatusAuthWarning = false;
     const txStatus = remote.transactionStatus.toLowerCase();
     if (txStatus === 'pending') return false;
 
@@ -50,6 +57,16 @@ export async function syncSinglePendingOrderIfNeeded(order: {
     return !applied.ignored && !applied.alreadyProcessed;
   } catch (err) {
     if (err instanceof MidtransServiceError && err.status === 404) {
+      return false;
+    }
+    if (
+      err instanceof MidtransServiceError &&
+      (err.status === 401 || err.status === 403)
+    ) {
+      if (!hasLoggedStatusAuthWarning) {
+        hasLoggedStatusAuthWarning = true;
+        console.warn(`[MidtransPoller] ${err.message}`);
+      }
       return false;
     }
     return false;
