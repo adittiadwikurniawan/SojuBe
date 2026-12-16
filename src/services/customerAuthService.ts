@@ -169,6 +169,7 @@ export const registerCustomer = async (params: RegisterCustomerParams) => {
     );
   }
 
+  const now = new Date();
   const passwordHash = await bcrypt.hash(password, 10);
   const customer = await prisma.pelanggan.create({
     data: {
@@ -178,23 +179,11 @@ export const registerCustomer = async (params: RegisterCustomerParams) => {
       alamat,
       passwordHash,
       keranjang: [],
+      emailTerverifikasiPada: now,
+      terakhirMasukPada: now,
       promosiDiizinkan,
-      ...(promosiDiizinkan ? { promosiDisetujuiPada: new Date() } : {}),
+      ...(promosiDiizinkan ? { promosiDisetujuiPada: now } : {}),
     },
-  });
-
-  const issued = await issueToken({
-    purpose: 'VERIFY_EMAIL',
-    targetType: 'CUSTOMER',
-    targetId: customer.id,
-  });
-
-  await sendVerificationEmail({
-    to: customer.email,
-    nama: customer.nama,
-    token: issued.token,
-    expiresInMinutes: issued.ttlMinutes,
-    clientSource: params.clientSource,
   });
 
   const session = await issueRefreshSession({

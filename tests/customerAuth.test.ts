@@ -374,7 +374,7 @@ describe('TASK-007: Customer Auth Extensions (Verification, Forgot/Reset, Change
   });
 
   describe('Registration & Email Verification (daftar, verifikasi-email, kirim-ulang-verifikasi)', () => {
-    it('POST /api/customer/auth/daftar issues VERIFY_EMAIL token, sends verification email, and exposes emailTerverifikasiPada', async () => {
+    it('POST /api/customer/auth/daftar auto-verifies customer without sending verification email so customer enters home directly', async () => {
       const res = await request(app).post('/api/customer/auth/daftar').send({
         nama: 'Rina Pelanggan',
         email: 'Rina@Example.com',
@@ -390,47 +390,15 @@ describe('TASK-007: Customer Auth Extensions (Verification, Forgot/Reset, Change
       expect(res.body.data.customer).toMatchObject({
         nama: 'Rina Pelanggan',
         email: 'rina@example.com',
-        emailTerverifikasiPada: null,
         promosiDiizinkan: true,
       });
+      expect(res.body.data.customer.emailTerverifikasiPada).toBeTruthy();
 
-      expect(tokens).toHaveLength(1);
-      expect(tokens[0].purpose).toBe('VERIFY_EMAIL');
-      expect(tokens[0].targetType).toBe('CUSTOMER');
-      expect(tokens[0].pelangganId).toBe(res.body.data.customer.id);
-
-      expect(mockSendVerificationEmail).toHaveBeenCalledTimes(1);
-      const rawToken = mockSendVerificationEmail.mock.calls[0][0].token as string;
-      expect(tokens[0].tokenHash).toBe(hashToken(rawToken));
-      expect(mockSendVerificationEmail).toHaveBeenCalledWith(
-        expect.objectContaining({
-          to: 'rina@example.com',
-          nama: 'Rina Pelanggan',
-          token: rawToken,
-        })
-      );
-
-      // Verify email using issued token
-      const verifyRes = await request(app)
-        .post('/api/customer/auth/verifikasi-email')
-        .send({ token: rawToken });
-
-      expect(verifyRes.status).toBe(200);
-      expect(verifyRes.body.success).toBe(true);
-      expect(verifyRes.body.message).toBe(CUSTOMER_VERIFY_EMAIL_SUCCESS_MESSAGE);
-      expect(verifyRes.body.data.emailTerverifikasiPada).toBeTruthy();
+      expect(tokens).toHaveLength(0);
+      expect(mockSendVerificationEmail).not.toHaveBeenCalled();
 
       const createdCustomer = customers.find((c) => c.email === 'rina@example.com');
       expect(createdCustomer?.emailTerverifikasiPada).toBeInstanceOf(Date);
-      expect(tokens[0].usedAt).toBeInstanceOf(Date);
-
-      // Replaying the same verification token fails
-      const replayRes = await request(app)
-        .post('/api/customer/auth/verifikasi-email')
-        .send({ token: rawToken });
-
-      expect(replayRes.status).toBe(400);
-      expect(replayRes.body.success).toBe(false);
     });
 
     it('POST /api/customer/auth/verifikasi-email rejects expired or wrong-purpose tokens', async () => {
