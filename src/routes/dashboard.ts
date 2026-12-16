@@ -179,7 +179,8 @@ router.get('/aktivitas-terbaru', async (req: AuthRequest, res: Response, next) =
         pengguna: {
           select: {
             nama: true,
-            email: true
+            email: true,
+            peran: true,
           }
         }
       }
